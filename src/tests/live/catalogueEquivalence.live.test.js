@@ -323,7 +323,15 @@ describe('Phase 20A.1 catalogue query equivalence against disposable MongoDB', (
       ]) {
         const query = { page, pageSize, ...(status ? { status } : {}) };
         const expected = await referenceStock.listStock(query);
-        expect(await listStock(query), JSON.stringify(query)).toStrictEqual(expected);
+        const actual = await listStock(query);
+        const legacyItems = actual.data.items.map(({ saleEnabled, variantStatus, ...legacy }) => {
+          expect(typeof saleEnabled).toBe('boolean');
+          expect(['active', 'draft', 'archived']).toContain(variantStatus);
+          return legacy;
+        });
+        expect({ ...actual, data: { items: legacyItems } }, JSON.stringify(query)).toStrictEqual(
+          expected,
+        );
         compared += expected.data.items.length;
       }
     }

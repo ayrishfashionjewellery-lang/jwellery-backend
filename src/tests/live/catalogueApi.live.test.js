@@ -372,6 +372,34 @@ describe('Phase 16 catalogue API against disposable MongoDB', () => {
     }).expect(409);
   });
 
+  it('includes variant sale eligibility and lifecycle in inventory list and detail reads', async () => {
+    await seedProduct({ publicId: 'inventory-status-fixture', slug: 'inventory-status-fixture' }, [
+      {
+        publicId: 'archived-inventory-fixture',
+        status: 'archived',
+        saleEnabled: false,
+      },
+    ]);
+    const active = await adminGet('/inventory/' + firstVariant).expect(200);
+    expect(active.body.data.inventory).toMatchObject({
+      saleEnabled: true,
+      variantStatus: 'active',
+    });
+
+    const archived = await adminGet('/inventory?page=1&pageSize=48&status=archived').expect(200);
+    const row = archived.body.data.items.find(
+      (item) => item.variantId === 'archived-inventory-fixture',
+    );
+    expect(row).toMatchObject({
+      productId: 'inventory-status-fixture',
+      saleEnabled: false,
+      variantStatus: 'archived',
+      initialized: false,
+    });
+    const archivedDetail = await adminGet('/inventory/archived-inventory-fixture').expect(200);
+    expect(archivedDetail.body.data.inventory).toEqual(row);
+  });
+
   it('applies concurrent stock adjustments atomically and safely replays adjustment keys', async () => {
     const path = '/inventory/' + firstVariant + '/adjustments';
     await mutate(

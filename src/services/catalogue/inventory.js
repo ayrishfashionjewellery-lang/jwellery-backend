@@ -38,10 +38,18 @@ function stockResponse(variantId, inventory, productId) {
   };
 }
 
+function stockReadResponse(variant, inventory, productId) {
+  return {
+    ...stockResponse(variant.publicId, inventory, productId),
+    saleEnabled: variant.saleEnabled === true,
+    variantStatus: variant.status ?? null,
+  };
+}
+
 async function findStockVariant(variantId, session) {
   const variant = requireRecord(
     await ProductVariant.findOne({ publicId: variantId })
-      .select('publicId productId')
+      .select('publicId productId saleEnabled status')
       .session(session ?? null)
       .maxTimeMS(QUERY_MS)
       .lean(),
@@ -61,7 +69,7 @@ async function findStockVariant(variantId, session) {
 export async function getStock(variantId) {
   const { variant, product } = await findStockVariant(variantId);
   const stock = await Inventory.findOne({ variantId: variant._id }).maxTimeMS(QUERY_MS).lean();
-  return stockResponse(variantId, stock, product.publicId);
+  return stockReadResponse(variant, stock, product.publicId);
 }
 
 export async function listStock(query) {
@@ -93,6 +101,8 @@ export async function listStock(query) {
         $project: {
           _id: 0,
           publicId: 1,
+          saleEnabled: 1,
+          status: 1,
           // A nested projection on the joined array would apply per element.
           productPublicId: { $first: '$product.publicId' },
           stock: {
@@ -117,9 +127,7 @@ export async function listStock(query) {
   );
   return {
     data: {
-      items: rows.map(({ publicId, productPublicId, stock }) =>
-        stockResponse(publicId, stock, productPublicId),
-      ),
+      items: rows.map((row) => stockReadResponse(row, row.stock, row.productPublicId)),
     },
     meta,
   };
