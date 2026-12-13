@@ -39,7 +39,7 @@ describe('production mode', () => {
 });
 
 describe('unknown routes', () => {
-  it.each(['/api/v1/does-not-exist', '/api/v2/health', '/'])(
+  it.each(['/api/v1/does-not-exist', '/api/v2/health'])(
     'returns a consistent 404 for %s',
     async (path) => {
       const response = await request(buildTestApp()).get(path);

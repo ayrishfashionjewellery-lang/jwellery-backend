@@ -39,6 +39,8 @@ export function createApp({
   app.use(helmet());
   app.use(corsMiddleware(config.corsOrigins));
 
+  app.get('/', (_req, res) => res.redirect(302, API_BASE_PATH + '/health'));
+
   app.use(
     API_BASE_PATH,
     createV1Router({

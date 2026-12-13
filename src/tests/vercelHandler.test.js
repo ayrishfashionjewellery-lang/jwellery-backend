@@ -36,6 +36,7 @@ async function invokeOverHttp(handler, path) {
     const response = await fetch(`http://127.0.0.1:${port}${path}`);
     return {
       status: response.status,
+      redirected: response.redirected,
       body: await response.json(),
     };
   } finally {
@@ -119,8 +120,9 @@ describe('Vercel serverless API handler (api/index.js)', () => {
     expect(ready.body.success).toBe(false);
 
     const root = await invokeOverHttp(handler, '/');
-    expect(root.status).toBe(404);
-    expect(root.body.success).toBe(false);
-    expect(root.body.error.code).toBe('NOT_FOUND');
+    expect(root.redirected).toBe(true);
+    expect(root.status).toBe(200);
+    expect(root.body.success).toBe(true);
+    expect(root.body.data.status).toBe('healthy');
   });
 });

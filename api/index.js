@@ -127,7 +127,8 @@ export function createServerlessHandler({ envSource } = {}) {
       getApp(req) {
         const path = req.url?.split('?', 1)[0].replace(/\/$/, '').toLowerCase();
         const isLiveness =
-          (req.method === 'GET' || req.method === 'HEAD') && path === API_BASE_PATH + '/health';
+          (req.method === 'GET' || req.method === 'HEAD') &&
+          (path === '' || path === API_BASE_PATH + '/health');
         if (isLiveness) return readyApp ?? limitedApp;
         if (!database.isConfigured) return limitedApp;
         if (readyApp && database.connectionGeneration !== null) return readyApp;
