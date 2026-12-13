@@ -5,8 +5,10 @@ import { Product } from '../../models/Product.js';
 import { ProductVariant } from '../../models/ProductVariant.js';
 import { StockAdjustment } from '../../models/StockAdjustment.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { pagedRows, QUERY_MS, requireRecord } from './shared.js';
+import { pagedRows, paginationMeta, QUERY_MS, requireRecord } from './shared.js';
 import { catalogueTransaction } from './writeStorage.js';
+
+export const lowStockThreshold = 3;
 
 const MAX_STOCK = mongoose.mongo.Long.fromNumber(Number.MAX_SAFE_INTEGER);
 const replayWindowMs = 7 * 24 * 60 * 60 * 1000;
@@ -38,9 +40,16 @@ function stockResponse(variantId, inventory, productId) {
   };
 }
 
-function stockReadResponse(variant, inventory, productId) {
+function stockReadResponse(variant, inventory, product) {
+  const stock = stockResponse(variant.publicId, inventory, product.publicId);
   return {
-    ...stockResponse(variant.publicId, inventory, productId),
+    ...stock,
+    productName: product.name,
+    sku: variant.sku ?? null,
+    options: variant.options ?? {},
+    lowStockThreshold,
+    lowStock:
+      stock.initialized && stock.availableStock > 0 && stock.availableStock <= lowStockThreshold,
     saleEnabled: variant.saleEnabled === true,
     variantStatus: variant.status ?? null,
   };
@@ -49,7 +58,7 @@ function stockReadResponse(variant, inventory, productId) {
 async function findStockVariant(variantId, session) {
   const variant = requireRecord(
     await ProductVariant.findOne({ publicId: variantId })
-      .select('publicId productId saleEnabled status')
+      .select('publicId productId saleEnabled status sku options')
       .session(session ?? null)
       .maxTimeMS(QUERY_MS)
       .lean(),
@@ -57,7 +66,7 @@ async function findStockVariant(variantId, session) {
   );
   const product = requireRecord(
     await Product.findById(variant.productId)
-      .select('publicId')
+      .select('publicId name')
       .session(session ?? null)
       .maxTimeMS(QUERY_MS)
       .lean(),
@@ -69,14 +78,30 @@ async function findStockVariant(variantId, session) {
 export async function getStock(variantId) {
   const { variant, product } = await findStockVariant(variantId);
   const stock = await Inventory.findOne({ variantId: variant._id }).maxTimeMS(QUERY_MS).lean();
-  return stockReadResponse(variant, stock, product.publicId);
+  return stockReadResponse(variant, stock, product);
 }
 
 export async function listStock(query) {
+  const product = query.productId
+    ? await Product.findOne({ publicId: query.productId }).select('_id').maxTimeMS(QUERY_MS).lean()
+    : null;
+  if (query.productId && !product) return { data: { items: [] }, meta: paginationMeta(query, 0) };
+  const filters = {
+    low_stock: { 'stock.availableStock': { $gt: 0, $lte: lowStockThreshold } },
+    out_of_stock: { 'stock.availableStock': 0 },
+    in_stock: { 'stock.availableStock': { $gt: 0 } },
+    uninitialized: { 'stock.0': { $exists: false } },
+  };
   const { rows, meta } = await pagedRows(
     ProductVariant,
     [
-      { $match: query.status ? { status: query.status } : {} },
+      {
+        $match: {
+          ...(query.status ? { status: query.status } : {}),
+          ...(product ? { productId: product._id } : {}),
+        },
+      },
+      { $sort: { publicId: 1 } },
       // Adjacent pipeline-less joins run in the slot-based engine (Phase 20A.1); a
       // sub-pipeline or a stage between them would force per-variant classic lookups.
       {
@@ -96,7 +121,7 @@ export async function listStock(query) {
         },
       },
       // Variants without a product stay excluded from rows and totals.
-      { $match: { 'product.0': { $exists: true } } },
+      { $match: { 'product.0': { $exists: true }, ...filters[query.stock] } },
       {
         $project: {
           _id: 0,
@@ -105,6 +130,9 @@ export async function listStock(query) {
           status: 1,
           // A nested projection on the joined array would apply per element.
           productPublicId: { $first: '$product.publicId' },
+          productName: { $first: '$product.name' },
+          sku: 1,
+          options: 1,
           stock: {
             $first: {
               $map: {
@@ -122,12 +150,14 @@ export async function listStock(query) {
         },
       },
     ],
-    { publicId: 1 },
+    null,
     query,
   );
   return {
     data: {
-      items: rows.map((row) => stockReadResponse(row, row.stock, row.productPublicId)),
+      items: rows.map((row) =>
+        stockReadResponse(row, row.stock, { publicId: row.productPublicId, name: row.productName }),
+      ),
     },
     meta,
   };

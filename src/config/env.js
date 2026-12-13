@@ -52,6 +52,30 @@ const envSchema = z
           z.array(origin.refine((value) => value.startsWith('https://'), 'must use https')).max(12),
         ),
     ),
+    AYRA_CLOUDINARY_UPLOADS_ENABLED: optional(
+      z
+        .enum(['true', 'false'])
+        .default('false')
+        .transform((value) => value === 'true'),
+    ),
+    CLOUDINARY_CLOUD_NAME: optional(
+      z
+        .string()
+        .regex(/^[a-zA-Z0-9_-]{1,64}$/)
+        .optional(),
+    ),
+    CLOUDINARY_API_KEY: optional(
+      z
+        .string()
+        .regex(/^[a-zA-Z0-9_-]{1,128}$/)
+        .optional(),
+    ),
+    CLOUDINARY_API_SECRET: optional(
+      z
+        .string()
+        .regex(/^[a-zA-Z0-9_-]{1,256}$/)
+        .optional(),
+    ),
     CLIENT_ORIGIN: optional(origin.default('http://localhost:5173')),
     ADMIN_ORIGIN: optional(origin.default('http://localhost:5174')),
     LOG_LEVEL: optional(z.enum(LOG_LEVELS).default('info')),
@@ -157,6 +181,12 @@ export function loadEnv(source = process.env) {
       maxPoolSize: env.MONGODB_MAX_POOL_SIZE,
     }),
     catalogue: Object.freeze({ mediaOrigins: Object.freeze(env.CATALOGUE_MEDIA_ORIGINS) }),
+    cloudinary: Object.freeze({
+      enabled: env.AYRA_CLOUDINARY_UPLOADS_ENABLED,
+      cloudName: env.CLOUDINARY_CLOUD_NAME,
+      apiKey: env.CLOUDINARY_API_KEY,
+      apiSecret: env.CLOUDINARY_API_SECRET,
+    }),
     auth: Object.freeze({
       adminOrigin: env.ADMIN_ORIGIN,
       customerOrigin: env.CLIENT_ORIGIN,

@@ -78,4 +78,7 @@ productVariantSchema.index(
 productVariantSchema.index({ productId: 1, optionKey: 1 }, { unique: true });
 productVariantSchema.index({ productId: 1, status: 1, publicId: 1 });
 
+productVariantSchema.index({ status: 1, publicId: 1 });
+productVariantSchema.index({ productId: 1, publicId: 1 });
+
 export const ProductVariant = mongoose.model('ProductVariant', productVariantSchema);

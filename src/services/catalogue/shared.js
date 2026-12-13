@@ -18,15 +18,16 @@ export function paginationMeta({ page, pageSize }, totalItems) {
   return { page, pageSize, totalItems, totalPages, hasNextPage: page < 50 && page < totalPages };
 }
 
-export async function pagedRows(Model, stages, sort, paging) {
+export async function pagedRows(Model, stages, sort, paging, afterPage = []) {
   const [{ rows = [], count = [] } = {}] = await Model.aggregate([
     ...stages,
     {
       $facet: {
         rows: [
-          { $sort: sort },
+          ...(sort ? [{ $sort: sort }] : []),
           { $skip: (paging.page - 1) * paging.pageSize },
           { $limit: paging.pageSize },
+          ...afterPage,
         ],
         count: [{ $count: 'value' }],
       },

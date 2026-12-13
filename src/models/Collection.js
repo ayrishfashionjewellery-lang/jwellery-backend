@@ -24,6 +24,9 @@ const collectionSchema = new mongoose.Schema(
   catalogueSchemaOptions,
 );
 
+collectionSchema.index({ sortOrder: 1, slug: 1 });
+collectionSchema.index({ status: 1, sortOrder: 1, slug: 1 });
+
 collectionSchema.pre('validate', function deriveSearchName() {
   if (typeof this.name === 'string') this.searchName = foldCatalogueText(this.name);
 });

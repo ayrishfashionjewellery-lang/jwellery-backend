@@ -8,10 +8,10 @@ import { Product } from '../../models/Product.js';
 import { ProductVariant } from '../../models/ProductVariant.js';
 import { User } from '../../models/User.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { lowStockThreshold } from '../catalogue/inventory.js';
 import { QUERY_MS } from '../catalogue/shared.js';
 
 const limit = 5;
-const lowStockThreshold = 3;
 const catalogueStatuses = ['active', 'draft', 'archived'];
 const catalogueCollections = [Product, ProductVariant, Inventory, Category, Collection, User].map(
   (model) => model.collection.name,
@@ -21,10 +21,7 @@ async function dashboardStorage() {
   const orders = CommerceOrder.collection.name;
   // Atlas Shared/M0 rejects `{ name: { $in: [...] } }` in listCollections filters (code 8000).
   const collections = await mongoose.connection.db
-    .listCollections(
-      {},
-      { nameOnly: true, authorizedCollections: true, timeoutMS: QUERY_MS },
-    )
+    .listCollections({}, { nameOnly: true, authorizedCollections: true, timeoutMS: QUERY_MS })
     .toArray();
   const available = new Set(collections.map(({ name }) => name));
   if (catalogueCollections.some((name) => !available.has(name))) {

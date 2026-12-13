@@ -318,8 +318,8 @@ export function createOrders({ now = Date.now, policy, mediaOrigins = [] } = {})
       }
       const { rows, meta } = await pagedRows(
         CommerceOrder,
-        [{ $match: match }, { $project: listFields }],
-        { placedAt: -1, publicId: 1 },
+        [{ $match: match }, { $sort: { placedAt: -1, publicId: 1 } }, { $project: listFields }],
+        null,
         query,
       );
       return {

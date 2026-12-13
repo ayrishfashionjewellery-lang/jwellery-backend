@@ -33,6 +33,9 @@ const categorySchema = new mongoose.Schema(
 categorySchema.index({ parentId: 1, slug: 1 }, { unique: true });
 categorySchema.index({ parentId: 1, status: 1, sortOrder: 1, _id: 1 });
 
+categorySchema.index({ parentId: 1, sortOrder: 1, slug: 1 });
+categorySchema.index({ parentId: 1, status: 1, sortOrder: 1, slug: 1 });
+
 categorySchema.pre('validate', function deriveSearchName() {
   if (typeof this.name === 'string') this.searchName = foldCatalogueText(this.name);
 });

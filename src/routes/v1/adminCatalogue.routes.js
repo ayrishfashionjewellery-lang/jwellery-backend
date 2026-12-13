@@ -8,23 +8,34 @@ import {
 } from '../../middlewares/authentication.js';
 import { requireTrustedOrigin } from '../../middlewares/csrf.js';
 import { validateRequest } from '../../middlewares/validateRequest.js';
+import { adminReadStorage } from '../../services/admin/readStorage.js';
 import { getAdminDashboardSummary } from '../../services/admin/dashboard.js';
+import { getStoreSettings, updateGeneralSettings } from '../../services/admin/storeSettings.js';
+import { generalSettings, storeSettingsProposal } from '../../validation/storeSettings.js';
 import { adjustStock, getStock, listStock } from '../../services/catalogue/inventory.js';
 import {
   getAdminProduct,
   getAdminVariant,
   listAdminProducts,
   listAdminVariants,
+  listCollectionProducts,
   writeProduct,
   writeVariant,
 } from '../../services/catalogue/products.js';
 import { requireCatalogueDatabase } from '../../services/catalogue/shared.js';
-import { getTaxonomy, listTaxonomy, writeTaxonomy } from '../../services/catalogue/taxonomy.js';
+import {
+  getTaxonomy,
+  listTaxonomy,
+  updateCollectionProducts,
+  writeTaxonomy,
+} from '../../services/catalogue/taxonomy.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { forbidden } from '../../utils/authErrors.js';
 import { sendSuccess } from '../../utils/response.js';
 import {
   adminPageInput,
+  collectionMembership,
+  inventoryPageInput,
   pathFields,
   productCreate,
   productPatch,
@@ -36,6 +47,8 @@ import {
   variantPatch,
   writeInput,
 } from '../../validation/catalogue.js';
+
+import { mountAdminMedia } from './adminMedia.routes.js';
 
 const { id, slug, subcategory, variantId } = pathFields;
 const idempotencyKey = z.string().regex(/^[A-Za-z0-9._:-]{8,128}$/);
@@ -77,11 +90,37 @@ export function createAdminCatalogueRouter({ config, authService, catalogueWrite
 
   const origins = config.catalogue.mediaOrigins;
   const trusted = requireTrustedOrigin([config.auth.adminOrigin]);
-  const mutating = async (req, res, next) => {
-    if (!(typeof catalogueWrites === 'function' ? await catalogueWrites() : catalogueWrites))
-      throw ApiError.serviceUnavailable('Catalogue writes require initialized replica-set storage');
-    trusted(req, res, next);
-  };
+  const mutating = [
+    trusted,
+    async (_req, _res, next) => {
+      if (!(typeof catalogueWrites === 'function' ? await catalogueWrites() : catalogueWrites))
+        throw ApiError.serviceUnavailable(
+          'Catalogue writes require initialized replica-set storage',
+        );
+      next();
+    },
+  ];
+
+  mountAdminMedia(router, { config, origins, mutating, list, respond });
+
+  router.get(
+    '/settings',
+    validateRequest(readInput({})),
+    adminReadStorage.settings,
+    respond('settings', () => getStoreSettings(config)),
+  );
+  router.patch(
+    '/settings/general',
+    mutating,
+    validateRequest(writeInput({}, generalSettings)),
+    respond('general', ({ body }, req) => updateGeneralSettings(body, req.auth.user.id)),
+  );
+  router.post(
+    '/settings/proposals/validate',
+    trusted,
+    validateRequest(writeInput({}, storeSettingsProposal)),
+    respond('validation', ({ body }) => ({ section: body.section, valid: true, persisted: false })),
+  );
 
   router.get(
     '/dashboard/summary',
@@ -92,11 +131,13 @@ export function createAdminCatalogueRouter({ config, authService, catalogueWrite
   router.get(
     '/products',
     validateRequest(adminPageInput),
+    adminReadStorage.products,
     list(({ query }) => listAdminProducts(query, origins)),
   );
   router.get(
     '/products/:id',
     validateRequest(readInput({ id })),
+    adminReadStorage.productDetail,
     respond('product', ({ params }) => getAdminProduct(params.id, origins)),
   );
   router.post(
@@ -115,11 +156,13 @@ export function createAdminCatalogueRouter({ config, authService, catalogueWrite
   router.get(
     '/products/:id/variants',
     validateRequest(readInput({ id }, paging)),
+    adminReadStorage.variants,
     list(({ query, params }) => listAdminVariants(params.id, query, origins)),
   );
   router.get(
     '/products/:id/variants/:variantId',
     validateRequest(readInput({ id, variantId })),
+    adminReadStorage.variants,
     respond('variant', ({ params }) => getAdminVariant(params.id, params.variantId, origins)),
   );
   router.post(
@@ -148,14 +191,18 @@ export function createAdminCatalogueRouter({ config, authService, catalogueWrite
     const scope = (value) => ({ admin: true, parentSlug: child ? value.slug : undefined });
     const recordSlug = (value) => (child ? value.subcategory : value.slug);
     const key = child ? 'subcategory' : kind;
+    const readable =
+      kind === 'collection' ? adminReadStorage.collections : adminReadStorage.categories;
     router.get(
       path,
       validateRequest(readInput(params, paging)),
+      readable,
       list(({ query, params }) => listTaxonomy(kind, query, origins, scope(params))),
     );
     router.get(
       detail,
       validateRequest(readInput(detailParams)),
+      readable,
       respond(key, ({ params }) => getTaxonomy(kind, recordSlug(params), origins, scope(params))),
     );
     router.post(
@@ -172,16 +219,42 @@ export function createAdminCatalogueRouter({ config, authService, catalogueWrite
         writeTaxonomy(kind, body, origins, { ...scope(params), slug: recordSlug(params) }),
       ),
     );
+    router.delete(
+      detail,
+      mutating,
+      validateRequest(readInput(detailParams)),
+      respond(key, ({ params }) =>
+        writeTaxonomy(kind, { status: 'archived' }, origins, {
+          ...scope(params),
+          slug: recordSlug(params),
+        }),
+      ),
+    );
   }
 
   router.get(
+    '/collections/:slug/products',
+    validateRequest(readInput({ slug }, paging)),
+    adminReadStorage.collections,
+    list(({ params, query }) => listCollectionProducts(params.slug, query, origins)),
+  );
+  router.patch(
+    '/collections/:slug/products',
+    mutating,
+    validateRequest(writeInput({ slug }, collectionMembership)),
+    respond('membership', ({ params, body }) => updateCollectionProducts(params.slug, body)),
+  );
+
+  router.get(
     '/inventory',
-    validateRequest(adminPageInput),
+    validateRequest(inventoryPageInput),
+    adminReadStorage.inventory,
     list(({ query }) => listStock(query)),
   );
   router.get(
     '/inventory/:variantId',
     validateRequest(readInput({ variantId })),
+    adminReadStorage.inventory,
     respond('inventory', ({ params }) => getStock(params.variantId)),
   );
   router.post(

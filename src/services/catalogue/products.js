@@ -21,6 +21,10 @@ import { catalogueTransaction } from './writeStorage.js';
 
 const statusFilter = (query) => (query.status ? { status: query.status } : {});
 const order = { publicId: 1 };
+const activePriced = {
+  status: 'active',
+  pricePaise: mongoose.trusted({ $gte: 0, $type: 'number' }),
+};
 
 const productFields = {
   _id: 0,
@@ -108,7 +112,24 @@ function adminVariant(row, product, origins) {
 export async function listAdminProducts(query, origins) {
   const { rows, meta } = await pagedRows(
     Product,
-    [{ $match: statusFilter(query) }, { $project: productFields }],
+    [{ $match: statusFilter(query) }, { $sort: order }, { $project: productFields }],
+    null,
+    query,
+  );
+  return { data: { items: rows.map((row) => summarizeProduct(row, origins)) }, meta };
+}
+
+export async function listCollectionProducts(slug, query, origins) {
+  const collection = requireRecord(
+    await Collection.findOne({ slug }).select('_id').maxTimeMS(QUERY_MS).lean(),
+    'Taxonomy record not found',
+  );
+  const { rows, meta } = await pagedRows(
+    Product,
+    [
+      { $match: { collectionIds: collection._id, ...statusFilter(query) } },
+      { $project: productFields },
+    ],
     order,
     query,
   );
@@ -118,11 +139,16 @@ export async function listAdminProducts(query, origins) {
 export async function getAdminProduct(id, origins) {
   const row = await findProduct(id);
   const [root, child, collections] = await Promise.all([
-    Category.findById(row.categoryId).select('slug').lean(),
-    row.subcategoryId ? Category.findById(row.subcategoryId).select('slug').lean() : null,
-    Collection.find({ _id: mongoose.trusted({ $in: row.collectionIds }) })
-      .select('slug')
-      .lean(),
+    Category.findById(row.categoryId).select('slug').maxTimeMS(QUERY_MS).lean(),
+    row.subcategoryId
+      ? Category.findById(row.subcategoryId).select('slug').maxTimeMS(QUERY_MS).lean()
+      : null,
+    row.collectionIds.length
+      ? Collection.find({ _id: mongoose.trusted({ $in: row.collectionIds }) })
+          .select('slug')
+          .maxTimeMS(QUERY_MS)
+          .lean()
+      : [],
   ]);
   return adminProduct(row, { root, child, collections }, origins);
 }
@@ -155,7 +181,7 @@ async function checkProductPublication(row, taxonomy, origins, session) {
   if (!row.images.some(({ role }) => role === 'primary')) {
     throw catalogueConflict('Published products require a primary image');
   }
-  if (!(await ProductVariant.exists({ productId: row._id, status: 'active' }).session(session))) {
+  if (!(await ProductVariant.exists({ productId: row._id, ...activePriced }).session(session))) {
     throw catalogueConflict('Published products require at least one active variant with a price');
   }
 }
@@ -197,8 +223,12 @@ export async function listAdminVariants(id, query, origins) {
   const product = await findProduct(id);
   const { rows, meta } = await pagedRows(
     ProductVariant,
-    [{ $match: { productId: product._id, ...statusFilter(query) } }, { $project: variantFields }],
-    order,
+    [
+      { $match: { productId: product._id, ...statusFilter(query) } },
+      { $sort: order },
+      { $project: variantFields },
+    ],
+    null,
     query,
   );
   return { data: { items: rows.map((row) => adminVariant(row, product, origins)) }, meta };
@@ -247,7 +277,7 @@ export async function writeVariant(id, variantId, input, origins) {
     if (row.status === 'archived' && wasActive && product.status === 'active') {
       const alternative = await ProductVariant.exists({
         productId: product._id,
-        status: 'active',
+        ...activePriced,
         _id: mongoose.trusted({ $ne: row._id }),
       }).session(session);
       if (!alternative)

@@ -231,3 +231,20 @@ export const cartValidationInput = z
   )
   .min(1)
   .max(100);
+
+export const collectionMembership = z
+  .strictObject({
+    add: z.array(publicIdInput).max(48).default([]),
+    remove: z.array(publicIdInput).max(48).default([]),
+  })
+  .refine(({ add, remove }) => {
+    const all = [...add, ...remove];
+    return all.length >= 1 && all.length <= 48 && new Set(all).size === all.length;
+  }, 'Supply 1–48 distinct product IDs across add and remove');
+
+export const inventoryPageInput = z.object({
+  query: adminPageInput.shape.query.extend({
+    stock: z.enum(['low_stock', 'out_of_stock', 'in_stock', 'uninitialized']).optional(),
+    productId: publicIdInput.optional(),
+  }),
+});

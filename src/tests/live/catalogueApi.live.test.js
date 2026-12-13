@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import mongoose from 'mongoose';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createApp } from '../../app.js';
 import { createDatabase } from '../../config/database.js';
@@ -35,6 +35,7 @@ const category = { slug: 'bands', name: 'Bagues' };
 
 describe('Phase 16 catalogue API against disposable MongoDB', () => {
   let database;
+  let authService;
   let app;
   let adminCookie;
   let customerCookie;
@@ -94,7 +95,7 @@ describe('Phase 16 catalogue API against disposable MongoDB', () => {
       .insertOne({ _id: 'catalogue', revision: 0 });
     const writesReady = await checkCatalogueWriteStorage();
     if (!writesReady) throw new Error('Phase 16 live tests require a disposable replica set');
-    const authService = createAuthService();
+    authService = createAuthService();
     app = createApp({
       config: testConfig({ CATALOGUE_MEDIA_ORIGINS: media }),
       logger: silentLogger,
@@ -682,5 +683,272 @@ describe('Phase 16 catalogue API against disposable MongoDB', () => {
       'sort-c-rank-one',
     ]);
     expect(ids(await ranking('view=bestsellers'))).toEqual(['sort-d-rank-one', 'sort-e-rank-two']);
+  });
+
+  it('counts and atomically edits collection membership, preserving archived links', async () => {
+    const slug = 'adm02-membership';
+    const product = 'adm02-member';
+    await mutate('post', '/collections', { slug, name: 'ADM-02 membership' }).expect(201);
+    await mutate('post', '/products', {
+      id: product,
+      slug: product,
+      name: 'Member',
+      description: 'Fixture',
+      category: root.slug,
+    }).expect(201);
+    const path = '/collections/' + slug + '/products';
+    await mutate('patch', path, { add: [product, 'adm02-missing'] }).expect(404);
+    expect((await adminGet(path).expect(200)).body.meta.totalItems).toBe(0);
+    await mutate('patch', path, { add: [product], remove: [product] }).expect(400);
+    const add = await mutate('patch', path, { add: [product] }).expect(200);
+    expect(add.body.data.membership).toEqual({ slug, linkedProductCount: 1, modifiedProducts: 1 });
+    expect(
+      (await mutate('patch', path, { add: [product] }).expect(200)).body.data.membership
+        .modifiedProducts,
+    ).toBe(0);
+    expect((await adminGet(path).expect(200)).body.data.items[0].id).toBe(product);
+    expect((await adminGet(path + '?page=2&pageSize=1').expect(200)).body.meta.totalItems).toBe(1);
+    expect(
+      (await adminGet('/collections').expect(200)).body.data.items.find((row) => row.slug === slug)
+        .linkedProductCount,
+    ).toBe(1);
+    await mutate('delete', '/collections/' + slug).expect(409);
+    await mutate('patch', '/products/' + product, { status: 'archived' }).expect(200);
+    await mutate('patch', path, { remove: [product] }).expect(409);
+    const archive = await mutate('delete', '/collections/' + slug).expect(200);
+    expect(archive.body.data.collection).toMatchObject({
+      status: 'archived',
+      linkedProductCount: 1,
+    });
+    expect(
+      (await adminGet('/collections/' + slug).expect(200)).body.data.collection.linkedProductCount,
+    ).toBe(1);
+    await mutate('post', '/collections', { slug, name: 'Duplicate' }).expect(409);
+  });
+
+  it('protects category dependencies and exposes inventory filter totals and variant labels', async () => {
+    const rootSlug = 'adm02-root';
+    const child = '/categories/' + rootSlug + '/subcategories/adm02-child';
+    await mutate('post', '/categories', { slug: rootSlug, name: 'Root' }).expect(201);
+    await mutate('post', '/categories/' + rootSlug + '/subcategories', {
+      slug: 'adm02-child',
+      name: 'Child',
+    }).expect(201);
+    await mutate('delete', '/categories/' + rootSlug).expect(409);
+    await mutate('delete', child).expect(200);
+    await mutate('delete', '/categories/' + rootSlug).expect(200);
+    await mutate('patch', child, { name: 'Read-only' }).expect(409);
+
+    const variants = '/inventory?productId=' + productId + '&status=active';
+    const low = await adminGet(variants + '&stock=low_stock&pageSize=1').expect(200);
+    expect(low.body.meta.totalItems).toBeGreaterThan(0);
+    expect(low.body.data.items[0]).toMatchObject({
+      productId,
+      productName: 'Lumière Band',
+      initialized: true,
+      lowStock: true,
+      options: expect.any(Object),
+      lowStockThreshold: 3,
+    });
+    const uninitialized = await adminGet(variants + '&stock=uninitialized').expect(200);
+    expect(
+      uninitialized.body.data.items.some((item) => item.variantId === 'public-variant-c'),
+    ).toBe(true);
+    const empty = await adminGet('/inventory?productId=adm02-unknown&stock=out_of_stock').expect(
+      200,
+    );
+    expect(empty.body.meta.totalItems).toBe(0);
+    await adminGet(variants + '&stock=all').expect(400);
+  });
+
+  it('keeps settings writes revision-safe and only validates pending commercial proposals', async () => {
+    const initial = await adminGet('/settings').expect(200);
+    expect(initial.body.data.settings).toMatchObject({
+      general: { revision: 0, currency: 'INR', market: 'IN' },
+      commercialPurchasingEnabled: false,
+      codEnabled: false,
+    });
+    await get('/admin/settings').set('Cookie', customerCookie).expect(401);
+    await request(app)
+      .patch(api + '/admin/settings/general')
+      .set('Cookie', adminCookie)
+      .send({ expectedRevision: 0, displayName: 'Missing origin' })
+      .expect(403);
+    await mutate('patch', '/settings/general', { expectedRevision: 0, currency: 'USD' }).expect(
+      400,
+    );
+    await mutate('patch', '/settings/general', {
+      expectedRevision: 0,
+      timezone: 'Unrecognized/Zone',
+    }).expect(400);
+    const results = await Promise.all([
+      mutate('patch', '/settings/general', { expectedRevision: 0, timezone: 'Asia/Kolkata' }),
+      mutate('patch', '/settings/general', {
+        expectedRevision: 0,
+        displayName: 'Fixture operations',
+      }),
+    ]);
+    expect(results.map(({ status }) => status).sort()).toEqual([200, 409]);
+    const saved = results.find(({ status }) => status === 200).body.data.general;
+    expect((await adminGet('/settings').expect(200)).body.data.settings.general).toEqual(saved);
+    const audit = await mongoose.connection.db
+      .collection(catalogueControlCollection)
+      .findOne({ _id: 'store-settings-audit-1' });
+    expect(audit).toMatchObject({
+      revision: 1,
+      changed: expect.any(Array),
+      actorId: expect.any(String),
+    });
+
+    const proposal = {
+      section: 'payments',
+      proposal: { provider: 'fixture-pay', currency: 'INR', codRequested: true },
+    };
+    const preview = await mutate('post', '/settings/proposals/validate', proposal).expect(200);
+    expect(preview.body.data.validation).toEqual({
+      section: 'payments',
+      valid: true,
+      persisted: false,
+    });
+    await mutate('post', '/settings/proposals/validate', {
+      ...proposal,
+      proposal: { ...proposal.proposal, secret: 'synthetic' },
+    }).expect(400);
+    expect((await adminGet('/settings').expect(200)).body.data.settings).toMatchObject({
+      general: { revision: 1 },
+      commercialPurchasingEnabled: false,
+      codEnabled: false,
+    });
+  });
+
+  it('validates media uploads, edits and safely replaces product references through an isolated provider stub', async () => {
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+    const rootPath = '/admin/media/products/' + productId;
+    const addPath = rootPath + '/images?alt=Fixture%20detail&role=detail';
+    const upload = (target, method, path, file, type = 'image/png') => {
+      const client = request(target);
+      return client[method](api + path)
+        .set('Cookie', adminCookie)
+        .set('Origin', adminOrigin)
+        .set('Content-Type', type)
+        .send(file);
+    };
+    await upload(app, 'post', addPath, png).expect(503);
+
+    const configured = createApp({
+      config: testConfig({
+        CATALOGUE_MEDIA_ORIGINS: media + ',https://res.cloudinary.com',
+        AYRA_CLOUDINARY_UPLOADS_ENABLED: 'true',
+        CLOUDINARY_CLOUD_NAME: 'adm02-fixture',
+        CLOUDINARY_API_KEY: 'fixture-key',
+        CLOUDINARY_API_SECRET: 'fixture-secret',
+      }),
+      authService,
+      catalogueWrites: true,
+      logger: silentLogger,
+    });
+
+    const provider = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (url, requestOptions) => {
+        expect(url).toBe('https://api.cloudinary.com/v1_1/adm02-fixture/image/upload');
+        expect(requestOptions.redirect).toBe('error');
+        expect(requestOptions.headers.Authorization).toBe(
+          'Basic ' + Buffer.from('fixture-key:fixture-secret').toString('base64'),
+        );
+        expect(requestOptions.body.get('overwrite')).toBe('false');
+        const publicId = requestOptions.body.get('public_id');
+        expect(publicId).toMatch(/^ayra-adm02\/[a-f0-9-]+$/);
+        return Response.json({
+          public_id: publicId,
+          resource_type: 'image',
+          type: 'upload',
+          format: 'png',
+          version: 123,
+          secure_url:
+            'https://res.cloudinary.com/adm02-fixture/image/upload/v123/' + publicId + '.png',
+        });
+      });
+
+    try {
+      await request(configured)
+        .post(api + addPath)
+        .set('Cookie', customerCookie)
+        .set('Origin', adminOrigin)
+        .set('Content-Type', 'image/png')
+        .send(png)
+        .expect(401);
+      await upload(configured, 'post', addPath, Buffer.from('invalid')).expect(400);
+      await upload(configured, 'post', addPath, png, 'image/svg+xml').expect(415);
+      await upload(
+        configured,
+        'post',
+        addPath,
+        Buffer.concat([png, Buffer.alloc(3 * 1024 * 1024)]),
+      ).expect(413);
+      expect(provider).not.toHaveBeenCalled();
+      const created = await upload(configured, 'post', addPath, png).expect(201);
+      const detail = created.body.data.media.images.find(({ role }) => role === 'detail');
+      const imagePath = '/media/products/' + productId + '/images/' + detail.id;
+      const edit = (method, path, body) => {
+        const client = request(configured);
+        return client[method](api + '/admin' + path)
+          .set('Cookie', adminCookie)
+          .set('Origin', adminOrigin)
+          .send(body);
+      };
+      await edit('patch', imagePath, { role: 'primary', alt: 'Promoted' }).expect(200);
+      await edit('delete', imagePath).expect(409);
+      await upload(
+        configured,
+        'put',
+        '/admin' + imagePath + '?alt=Invalid&role=detail',
+        png,
+      ).expect(409);
+      expect(provider).toHaveBeenCalledTimes(1);
+      const list = await request(configured)
+        .get(api + '/admin/media?productId=' + productId + '&role=primary')
+        .set('Cookie', adminCookie)
+        .expect(200);
+      expect(list.body.meta.totalItems).toBe(1);
+      expect(list.body.data.items[0].images).toEqual([
+        { ...detail, alt: 'Promoted', role: 'primary' },
+      ]);
+      const replacement = await upload(
+        configured,
+        'put',
+        '/admin' + imagePath + '?alt=Replacement',
+        png,
+      ).expect(200);
+      const gallery = replacement.body.data.media.images;
+      const primary = gallery.find(({ role }) => role === 'primary');
+      expect(primary).toMatchObject({ alt: 'Replacement' });
+      expect(primary.id).not.toBe(detail.id);
+      expect(gallery.some(({ id }) => id === detail.id)).toBe(false);
+      await edit('delete', imagePath).expect(404);
+      await edit(
+        'delete',
+        '/media/products/' +
+          productId +
+          '/images/' +
+          gallery.find(({ role }) => role !== 'primary').id,
+      ).expect(200);
+      expect(provider).toHaveBeenCalledTimes(2);
+    } finally {
+      provider.mockRestore();
+    }
+  });
+  it('reports missing inventory storage separately from genuine zero stock', async () => {
+    const path = '/inventory?productId=adm02-unknown';
+    expect((await adminGet(path).expect(200)).body.meta.totalItems).toBe(0);
+    await Inventory.collection.drop();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 6000);
+    try {
+      const response = await adminGet(path).expect(503);
+      expect(response.body.error.code).toBe('SERVICE_UNAVAILABLE');
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
