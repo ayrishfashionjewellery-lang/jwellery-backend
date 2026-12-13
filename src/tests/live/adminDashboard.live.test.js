@@ -33,6 +33,8 @@ const legacyPaths = [
 
 describe('Administrator dashboard with isolated MongoDB', () => {
   let app;
+  let productionApp;
+  let emptyDashboard;
   let adminCookie;
   let customerCookie;
 
@@ -67,6 +69,16 @@ describe('Administrator dashboard with isolated MongoDB', () => {
 
     const authService = createAuthService();
     app = createApp({ config: testConfig(), logger: silentLogger, authService });
+    productionApp = createApp({
+      config: testConfig({
+        NODE_ENV: 'production',
+        MONGODB_URI: uri,
+        CLIENT_ORIGIN: 'https://shop.example.test',
+        ADMIN_ORIGIN: 'https://admin.example.test',
+      }),
+      logger: silentLogger,
+      authService,
+    });
     for (const role of ['admin', 'customer']) {
       const user = await User.create({
         email: role === 'admin' ? adminAccountKey(role) : role + '@isolated.example.test',
@@ -76,8 +88,12 @@ describe('Administrator dashboard with isolated MongoDB', () => {
         emailVerifiedAt: new Date(),
       });
       const session = await authService.sessions.issue(user);
-      if (role === 'admin') adminCookie = 'ayra_admin_session=' + session.secret;
-      else customerCookie = 'ayra_session=' + session.secret;
+      if (role === 'admin') {
+        adminCookie = 'ayra_admin_session=' + session.secret;
+        emptyDashboard = await adminGet(summaryPath);
+      } else {
+        customerCookie = 'ayra_session=' + session.secret;
+      }
     }
 
     const categoryIds = [];
@@ -102,6 +118,7 @@ describe('Administrator dashboard with isolated MongoDB', () => {
         slug: 'product-' + index,
         name: 'Product ' + index,
         description: 'Synthetic dashboard fixture',
+        demonstration: index === 16,
         categoryId: categoryIds[index % 4],
         status: index < 16 ? 'active' : index < 23 ? 'draft' : 'archived',
         images: index === 0 ? [] : [image],
@@ -136,6 +153,24 @@ describe('Administrator dashboard with isolated MongoDB', () => {
     await mongoose.disconnect();
   });
 
+  it('returns genuine zero for initialized storage with no business records', () => {
+    expect(emptyDashboard.status).toBe(200);
+    expect(emptyDashboard.body.data.summary).toEqual({
+      products: { total: 0, active: 0, draft: 0, archived: 0 },
+      taxonomy: { categories: 0, collections: 0 },
+      customers: { total: 0 },
+      inventory: {
+        lowStockVariants: 0,
+        outOfStockVariants: 0,
+        uninitializedVariants: 0,
+        lowStockThreshold: 3,
+      },
+      orders: { available: false, scope: 'sandbox', total: null, pending: null, recent: null },
+      attention: [],
+      sales: { available: false, reason: 'COMMERCIAL_PURCHASING_DISABLED' },
+    });
+  });
+
   it('requires the same administrator session and trusted-origin policy as the catalogue', async () => {
     await request(app)
       .get(basePath + summaryPath)
@@ -143,6 +178,11 @@ describe('Administrator dashboard with isolated MongoDB', () => {
     await request(app)
       .get(basePath + summaryPath)
       .set('Cookie', customerCookie)
+      .expect(401);
+    await request(app)
+      .get(basePath + summaryPath)
+      .set('X-Ayra-Session', 'admin')
+      .set('Cookie', customerCookie.replace('ayra_session=', 'ayra_admin_session='))
       .expect(401);
     await adminGet(summaryPath).set('Origin', 'http://localhost:5173').expect(403);
     await adminGet(summaryPath + '?page=1').expect(400);
@@ -197,6 +237,7 @@ describe('Administrator dashboard with isolated MongoDB', () => {
         paymentState: 'pending',
         fulfilmentState: 'unfulfilled',
         contact: { email: 'fixture@example.test' },
+        totals: { totalPaise: 9900 },
       })),
     );
     const response = await adminGet(summaryPath).expect(200);
@@ -211,6 +252,24 @@ describe('Administrator dashboard with isolated MongoDB', () => {
     ]);
     expect(orders.recent[0]).not.toHaveProperty('contact');
     expect(orders.recent[0]).not.toHaveProperty('ownerKey');
+    const production = await request(productionApp)
+      .get(basePath + summaryPath)
+      .set('Cookie', '__Host-' + adminCookie)
+      .expect(200);
+    const summary = production.body.data.summary;
+    expect(summary.orders).toEqual(orders);
+    expect(summary.sales).toEqual({ available: false, reason: 'COMMERCIAL_PURCHASING_DISABLED' });
+    expect(summary.products).toEqual({ total: 24, active: 16, draft: 7, archived: 1 });
+    expect(summary.orders.recent).toHaveLength(5);
+    expect(summary.attention).toHaveLength(5);
+    expect(summary.orders.recent[0]).toEqual({
+      id: 'order-6',
+      placedAt: '2026-01-07T00:00:00.000Z',
+      orderState: 'confirmed',
+      paymentState: 'pending',
+      fulfilmentState: 'unfulfilled',
+    });
+    expect(Buffer.byteLength(production.text)).toBeLessThan(4096);
   });
 
   it('reduces dashboard round trips and database commands on the same fixtures', async () => {

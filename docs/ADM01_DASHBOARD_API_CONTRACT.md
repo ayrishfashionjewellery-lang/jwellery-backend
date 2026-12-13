@@ -67,4 +67,6 @@ Illustrative response, using synthetic values
 
 An initialized empty order collection returns zero counts and an empty recent list. A missing order collection returns `available: false` and `null` for total, pending and recent. A missing required collection, database outage or timeout fails the request. Display a retriable error state. Signed-out requests return `401`; a disallowed origin returns `403`; unexpected query fields return `400`.
 
+The commercial order and sales cards should remain unavailable while sales are disabled. The `orders` section always has `scope: "sandbox"`. Use its totals and recent rows only in a view explicitly labeled sandbox. In that view, `pending` means awaiting payment. The API has no combined awaiting-payment and awaiting-dispatch count. Keep low, out-of-stock and uninitialized stock counts distinct unless the card explicitly labels a combined total.
+
 Antigravity should read the response from `payload.data.summary`, show a placeholder while the request loads, and display a numeric zero only from a validated response. Show unavailable sections without zero-valued placeholders. Existing admin catalogue, inventory and order endpoints remain available. The new route exists only on this local backend branch until separately deployed.
