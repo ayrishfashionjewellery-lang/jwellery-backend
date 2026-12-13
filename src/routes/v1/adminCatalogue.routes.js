@@ -8,6 +8,7 @@ import {
 } from '../../middlewares/authentication.js';
 import { requireTrustedOrigin } from '../../middlewares/csrf.js';
 import { validateRequest } from '../../middlewares/validateRequest.js';
+import { getAdminDashboardSummary } from '../../services/admin/dashboard.js';
 import { adjustStock, getStock, listStock } from '../../services/catalogue/inventory.js';
 import {
   getAdminProduct,
@@ -81,6 +82,12 @@ export function createAdminCatalogueRouter({ config, authService, catalogueWrite
       throw ApiError.serviceUnavailable('Catalogue writes require initialized replica-set storage');
     trusted(req, res, next);
   };
+
+  router.get(
+    '/dashboard/summary',
+    validateRequest(readInput({})),
+    respond('summary', getAdminDashboardSummary),
+  );
 
   router.get(
     '/products',
