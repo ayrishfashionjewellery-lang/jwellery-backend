@@ -20,17 +20,12 @@ export async function businessStorage({ promotions = false } = {}) {
   const expected = promotions
     ? [AdminBusinessEvent.collection.name, Promotion.collection.name]
     : [AdminBusinessEvent.collection.name];
-  const visible = await db
-    .listCollections(
-      { name: { $in: expected } },
-      {
-        nameOnly: true,
-        authorizedCollections: true,
-        timeoutMS: 2000,
-      },
-    )
+  // Atlas Shared/M0 rejects `{ name: { $in: [...] } }` in listCollections filters (code 8000).
+  const collections = await db
+    .listCollections({}, { nameOnly: true, authorizedCollections: true, timeoutMS: 2000 })
     .toArray();
-  if (visible.length !== expected.length)
+  const visible = new Set(collections.map(({ name }) => name));
+  if (expected.some((name) => !visible.has(name)))
     throw ApiError.serviceUnavailable('ADM-03 storage has not been prepared');
   if (!promotions) return;
   const indexes = await Promotion.collection.listIndexes({ timeoutMS: 2000 }).toArray();
