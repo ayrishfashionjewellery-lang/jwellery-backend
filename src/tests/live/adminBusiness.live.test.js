@@ -278,6 +278,24 @@ describe('ADM-03 business management on a disposable replica set', () => {
     expect(active.body.meta.total).toBe(1);
     await write('delete', path, { revision: 2 }).expect(200);
     await write('patch', path + '/status', { isActive: true, revision: 3 }).expect(409);
+    const fixed = await write('post', '/discounts', {
+      name: 'Synthetic fixed privilege',
+      code: 'SYNTHETIC-FIXED-500',
+      discountType: 'fixed',
+      discountValue: 12550,
+      maxDiscountPaise: null,
+      minPurchasePaise: 0,
+      applicability: { scope: 'all', targetIds: [] },
+      eligibility: { mode: 'all', customerIds: [] },
+      usageLimits: { totalLimit: null, perCustomerLimit: null },
+      startsAt: '2026-01-01T00:00:00Z',
+      endsAt: null,
+    }).expect(201);
+    expect(fixed.body.data.discount).toMatchObject({
+      code: 'SYNTHETIC-FIXED-500',
+      maxDiscountPaise: null,
+      usageLimits: { totalLimit: null, perCustomerLimit: null },
+    });
     expect(
       await AdminBusinessEvent.countDocuments({ domain: 'discounts', resourceId: created.id }),
     ).toBe(4);
