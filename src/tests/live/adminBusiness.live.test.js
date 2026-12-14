@@ -28,6 +28,7 @@ const passwordHash = 'synthetic-test-only';
 
 describe('ADM-03 business management on a disposable replica set', () => {
   let app;
+  let enabledApp;
   let database;
   let authService;
   let admin;
@@ -35,12 +36,12 @@ describe('ADM-03 business management on a disposable replica set', () => {
   let adminCookie;
   let customerCookie;
 
-  const get = (path, cookie = adminCookie) =>
-    request(app)
+  const get = (path, cookie = adminCookie, targetApp = app) =>
+    request(targetApp)
       .get(base + path)
       .set('Cookie', cookie);
-  const write = (method, path, body, site = origin, cookie = adminCookie) => {
-    const client = request(app);
+  const write = (method, path, body, site = origin, cookie = adminCookie, targetApp = app) => {
+    const client = request(targetApp);
     return client[method](base + path)
       .set('Cookie', cookie)
       .set('Origin', site)
@@ -82,6 +83,15 @@ describe('ADM-03 business management on a disposable replica set', () => {
       logger: silentLogger,
       authService,
     });
+    enabledApp = createApp({
+      config: testConfig({
+        RATE_LIMIT_MAX: '1000',
+        ADM03_CUSTOMER_LIFECYCLE_ENABLED: 'true',
+        ADM03_CUSTOMER_NOTES_ENABLED: 'true',
+      }),
+      logger: silentLogger,
+      authService,
+    });
   });
 
   afterAll(async () => {
@@ -113,6 +123,12 @@ describe('ADM-03 business management on a disposable replica set', () => {
     ).expect(200);
     expect(first.body.meta).toMatchObject({ total: 2, page: 1, pageSize: 1 });
     expect(first.body.data.items[0].id).not.toBe(second.body.data.items[0].id);
+    expect(first.body.data.capabilities).toEqual({
+      lifecycleSupported: false,
+      notesSupported: false,
+      addressesSupported: false,
+      liveCommerceMetrics: false,
+    });
     expect(first.body.data.summary).toEqual({
       totalCustomers: 2,
       newCustomers30d: 2,
@@ -130,48 +146,127 @@ describe('ADM-03 business management on a disposable replica set', () => {
     expect(unmatched.body.meta.total).toBe(0);
   });
 
-  it('revokes only target customer sessions, supports audited notes and protects administrators', async () => {
+  it('blocks disabled customer mutations with 503 and zero side effects, and supports enabled policy cleanly', async () => {
     const path = '/customers/' + customer.publicId;
+    await write('post', path + '/notes', { body: 'Blocked note' }, origin, customerCookie).expect(
+      401,
+    );
+    await write(
+      'post',
+      path + '/notes',
+      { body: 'Blocked note' },
+      'https://untrusted.example.test',
+    ).expect(403);
+    const sessionsBefore = await AuthSession.countDocuments({ userId: customer._id });
+    const eventsBefore = await AdminBusinessEvent.countDocuments({
+      domain: 'customers',
+      resourceId: customer.publicId,
+    });
+
+    const disabledNote = await write('post', path + '/notes', { body: 'Blocked note' }).expect(503);
+    expect(disabledNote.body.error.code).toBe('SERVICE_UNAVAILABLE');
+    const disabledStatus = await write('patch', path + '/status', {
+      status: 'disabled',
+      reason: 'Blocked lifecycle mutation',
+      expectedStatus: 'active',
+    }).expect(503);
+    expect(disabledStatus.body.error.code).toBe('SERVICE_UNAVAILABLE');
+
+    expect(await AuthSession.countDocuments({ userId: customer._id })).toBe(sessionsBefore);
+    expect(
+      await AdminBusinessEvent.countDocuments({
+        domain: 'customers',
+        resourceId: customer.publicId,
+      }),
+    ).toBe(eventsBefore);
+    const untouched = await User.findById(customer._id).select('+authVersion').lean();
+    expect(untouched.status).toBe('active');
+    expect(untouched.authVersion).toBe(customer.authVersion);
+    const disabledList = await get('/customers?pageSize=1').expect(200);
+    expect(disabledList.body.data.capabilities).toEqual({
+      lifecycleSupported: false,
+      notesSupported: false,
+      addressesSupported: false,
+      liveCommerceMetrics: false,
+    });
+    const disabledDetails = await get(path).expect(200);
+    expect(disabledDetails.body.data.customer).toMatchObject({
+      status: 'active',
+      addresses: null,
+      notes: null,
+    });
+
     await write(
       'post',
       path + '/notes',
       { body: 'Synthetic internal note' },
       'https://untrusted.example.test',
+      adminCookie,
+      enabledApp,
     ).expect(403);
-    await write('post', path + '/notes', { body: 'Synthetic internal note' }).expect(201);
-    await write('patch', '/customers/' + admin.publicId + '/status', {
-      status: 'disabled',
-      reason: 'Synthetic verification',
-    }).expect(404);
-    await write('patch', path + '/status', {
-      status: 'disabled',
-      reason: 'Synthetic verification',
-      expectedStatus: 'active',
-    }).expect(200);
+    await write(
+      'post',
+      path + '/notes',
+      { body: 'Synthetic internal note' },
+      origin,
+      adminCookie,
+      enabledApp,
+    ).expect(201);
+    await write(
+      'patch',
+      '/customers/' + admin.publicId + '/status',
+      { status: 'disabled', reason: 'Synthetic verification' },
+      origin,
+      adminCookie,
+      enabledApp,
+    ).expect(404);
+    await write(
+      'patch',
+      path + '/status',
+      { status: 'disabled', reason: 'Synthetic verification', expectedStatus: 'active' },
+      origin,
+      adminCookie,
+      enabledApp,
+    ).expect(200);
     expect(await AuthSession.countDocuments({ userId: customer._id })).toBe(0);
     expect(await AuthSession.countDocuments({ userId: admin._id })).toBe(1);
-    const session = await request(app)
+    const session = await request(enabledApp)
       .get('/api/v1/auth/session')
       .set('Cookie', customerCookie)
       .expect(200);
     expect(session.body.data.customer).toBeNull();
-    const details = await get(path).expect(200);
+    const enabledList = await get('/customers?pageSize=1', adminCookie, enabledApp).expect(200);
+    expect(enabledList.body.data.capabilities).toEqual({
+      lifecycleSupported: true,
+      notesSupported: true,
+      addressesSupported: false,
+      liveCommerceMetrics: false,
+    });
+    const details = await get(path, adminCookie, enabledApp).expect(200);
     expect(details.body.data.customer).toMatchObject({
       status: 'disabled',
       addresses: null,
       orders: [],
       notes: [{ body: 'Synthetic internal note', authorId: admin.publicId }],
     });
-    await write('patch', path + '/status', {
-      status: 'active',
-      reason: 'Synthetic verification',
-      expectedStatus: 'active',
-    }).expect(409);
-    await write('patch', path + '/status', {
-      status: 'active',
-      reason: 'Synthetic verification',
-      expectedStatus: 'disabled',
-    }).expect(200);
+    const redactionCheck = await get(path).expect(200);
+    expect(redactionCheck.body.data.customer.notes).toBeNull();
+    await write(
+      'patch',
+      path + '/status',
+      { status: 'active', reason: 'Synthetic verification', expectedStatus: 'active' },
+      origin,
+      adminCookie,
+      enabledApp,
+    ).expect(409);
+    await write(
+      'patch',
+      path + '/status',
+      { status: 'active', reason: 'Synthetic verification', expectedStatus: 'disabled' },
+      origin,
+      adminCookie,
+      enabledApp,
+    ).expect(200);
     const audit = await get('/access/audit').expect(200);
     expect(audit.body.data.items.map((item) => item.action)).toContain('customer.note_created');
     expect(JSON.stringify(audit.body)).not.toContain('Synthetic internal note');

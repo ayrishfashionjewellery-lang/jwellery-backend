@@ -27,6 +27,13 @@ const bodyUnits = { b: 1, kb: 1024, mb: 1024 ** 2 };
 
 const integer = (min, max) => z.coerce.number().int().min(min).max(max);
 
+const booleanFlag = optional(
+  z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
+);
+
 const envSchema = z
   .object({
     NODE_ENV: optional(z.enum(['development', 'test', 'production']).default('development')),
@@ -52,12 +59,9 @@ const envSchema = z
           z.array(origin.refine((value) => value.startsWith('https://'), 'must use https')).max(12),
         ),
     ),
-    AYRA_CLOUDINARY_UPLOADS_ENABLED: optional(
-      z
-        .enum(['true', 'false'])
-        .default('false')
-        .transform((value) => value === 'true'),
-    ),
+    AYRA_CLOUDINARY_UPLOADS_ENABLED: booleanFlag,
+    ADM03_CUSTOMER_LIFECYCLE_ENABLED: booleanFlag,
+    ADM03_CUSTOMER_NOTES_ENABLED: booleanFlag,
     CLOUDINARY_CLOUD_NAME: optional(
       z
         .string()
@@ -200,6 +204,10 @@ export function loadEnv(source = process.env) {
         max: env.AUTH_RATE_LIMIT_MAX,
       }),
       adminTotpKey: env.AUTH_ADMIN_TOTP_KEY,
+    }),
+    adm03: Object.freeze({
+      customerLifecycleEnabled: env.ADM03_CUSTOMER_LIFECYCLE_ENABLED,
+      customerNotesEnabled: env.ADM03_CUSTOMER_NOTES_ENABLED,
     }),
     shutdownTimeoutMs: env.SHUTDOWN_TIMEOUT_MS,
   });

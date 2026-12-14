@@ -57,25 +57,33 @@ function data(key, handler, status = 200) {
   };
 }
 
-export function mountAdminBusiness(parent, trusted) {
+export function mountAdminBusiness(parent, trusted, config) {
+  const lifecycleEnabled = Boolean(config?.adm03?.customerLifecycleEnabled);
+  const notesEnabled = Boolean(config?.adm03?.customerNotesEnabled);
+  const policyGate = (enabled, message) => (_req, _res, next) => {
+    if (!enabled) throw ApiError.serviceUnavailable(message);
+    next();
+  };
+
   const customers = Router();
   customers.use(requireBusinessPermission('customers:read'));
   customers.get(
     '/',
     customersReady,
     validateRequest(readInput({}, customerQuery)),
-    list(listCustomers),
+    list((query) => listCustomers(query, { lifecycleEnabled, notesEnabled })),
   );
   customers.get(
     '/:id',
     customersReady,
     validateRequest(readInput(params)),
-    data('customer', ({ params }) => getCustomer(params.id)),
+    data('customer', ({ params }) => getCustomer(params.id, { notesEnabled })),
   );
   customers.patch(
     '/:id/status',
     trusted,
     requireBusinessPermission('customers:write'),
+    policyGate(lifecycleEnabled, 'Customer account lifecycle changes require an approved policy'),
     validateRequest(writeInput(params, customerStatusInput)),
     data('customer', ({ params, body }, actor) => changeCustomerStatus(params.id, body, actor)),
   );
@@ -83,6 +91,7 @@ export function mountAdminBusiness(parent, trusted) {
     '/:id/notes',
     trusted,
     requireBusinessPermission('customers:write'),
+    policyGate(notesEnabled, 'Customer note mutations require an approved privacy policy'),
     validateRequest(writeInput(params, customerNoteInput)),
     data('note', ({ params, body }, actor) => addCustomerNote(params.id, body, actor), 201),
   );

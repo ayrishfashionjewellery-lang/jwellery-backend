@@ -72,7 +72,10 @@ async function findCustomer(publicId, session = null) {
   return row;
 }
 
-export async function listCustomers(query) {
+export async function listCustomers(
+  query,
+  { lifecycleEnabled = false, notesEnabled = false } = {},
+) {
   const now = Date.now();
   const filter = customerFilter(query, now);
   const sort = sortWithId(
@@ -99,8 +102,8 @@ export async function listCustomers(query) {
       items: rows.map(customerDTO),
       summary: { totalCustomers, newCustomers30d, activeCustomers, returningCustomers: null },
       capabilities: {
-        lifecycleSupported: true,
-        notesSupported: true,
+        lifecycleSupported: Boolean(lifecycleEnabled),
+        notesSupported: Boolean(notesEnabled),
         addressesSupported: false,
         liveCommerceMetrics: false,
       },
@@ -113,7 +116,7 @@ function noteDTO(note) {
   return { id: note.publicId, body: note.note, authorId: note.actorId, createdAt: note.createdAt };
 }
 
-export async function getCustomer(publicId) {
+export async function getCustomer(publicId, { notesEnabled = false } = {}) {
   const row = await findCustomer(publicId);
   const [orders, notes] = await Promise.all([
     CommerceOrder.find({ customerId: row._id })
@@ -124,14 +127,16 @@ export async function getCustomer(publicId) {
       .limit(20)
       .setOptions(businessQuery)
       .lean(),
-    AdminBusinessEvent.find({ domain: 'customers', resourceId: publicId, action: noteAction })
-      .select('publicId actorId createdAt +note')
-      .sort({ createdAt: -1, publicId: -1 })
-      .limit(20)
-      .setOptions(businessQuery)
-      .lean(),
+    notesEnabled
+      ? AdminBusinessEvent.find({ domain: 'customers', resourceId: publicId, action: noteAction })
+          .select('publicId actorId createdAt +note')
+          .sort({ createdAt: -1, publicId: -1 })
+          .limit(20)
+          .setOptions(businessQuery)
+          .lean()
+      : Promise.resolve([]),
   ]);
-  const authorIds = Array.from(new Set(notes.map((note) => note.actorId)));
+  const authorIds = notesEnabled ? Array.from(new Set(notes.map((note) => note.actorId))) : [];
   const authors = authorIds.length
     ? await User.find({ role: 'admin', publicId: mongoose.trusted({ $in: authorIds }) })
         .select('publicId fullName')
@@ -152,7 +157,9 @@ export async function getCustomer(publicId) {
       sandbox: order.sandbox === true,
     })),
     addresses: null,
-    notes: notes.map((note) => ({ ...noteDTO(note), authorName: names.get(note.actorId) ?? null })),
+    notes: notesEnabled
+      ? notes.map((note) => ({ ...noteDTO(note), authorName: names.get(note.actorId) ?? null }))
+      : null,
   };
 }
 

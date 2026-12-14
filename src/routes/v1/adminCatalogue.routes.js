@@ -102,7 +102,7 @@ export function createAdminCatalogueRouter({ config, authService, catalogueWrite
     },
   ];
 
-  mountAdminBusiness(router, trusted);
+  mountAdminBusiness(router, trusted, config);
   mountAdminMedia(router, { config, origins, mutating, list, respond });
 
   router.get(
