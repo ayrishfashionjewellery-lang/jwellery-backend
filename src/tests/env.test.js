@@ -235,4 +235,54 @@ describe('production database selection hardening', () => {
     });
     expect(viaBoth.database.dbName).toBe('ayra_production');
   });
+
+  it('defaults ADM-03 customer lifecycle and notes flags to false and rejects invalid boolean values', () => {
+    const validProd = {
+      ...prodBase,
+      MONGODB_URI:
+        'mongodb+srv://user:S3cretPass@cluster0.example.net/ayra_production?retryWrites=true',
+    };
+    const omitted = loadEnv(validProd);
+    expect(omitted.adm03).toEqual({
+      customerLifecycleEnabled: false,
+      customerNotesEnabled: false,
+    });
+
+    const explicitFalse = loadEnv({
+      ...validProd,
+      ADM03_CUSTOMER_LIFECYCLE_ENABLED: 'false',
+      ADM03_CUSTOMER_NOTES_ENABLED: 'false',
+    });
+    expect(explicitFalse.adm03).toEqual({
+      customerLifecycleEnabled: false,
+      customerNotesEnabled: false,
+    });
+
+    const emptyString = loadEnv({
+      ...validProd,
+      ADM03_CUSTOMER_LIFECYCLE_ENABLED: '',
+      ADM03_CUSTOMER_NOTES_ENABLED: '',
+    });
+    expect(emptyString.adm03).toEqual({
+      customerLifecycleEnabled: false,
+      customerNotesEnabled: false,
+    });
+
+    const enabled = loadEnv({
+      ...validProd,
+      ADM03_CUSTOMER_LIFECYCLE_ENABLED: 'true',
+      ADM03_CUSTOMER_NOTES_ENABLED: 'true',
+    });
+    expect(enabled.adm03).toEqual({
+      customerLifecycleEnabled: true,
+      customerNotesEnabled: true,
+    });
+
+    expect(() => loadEnv({ ...validProd, ADM03_CUSTOMER_LIFECYCLE_ENABLED: 'yes' })).toThrow(
+      EnvValidationError,
+    );
+    expect(() => loadEnv({ ...validProd, ADM03_CUSTOMER_NOTES_ENABLED: '1' })).toThrow(
+      EnvValidationError,
+    );
+  });
 });

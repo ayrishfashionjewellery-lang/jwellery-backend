@@ -48,6 +48,7 @@ import {
   writeInput,
 } from '../../validation/catalogue.js';
 
+import { mountAdminBusiness } from './adminBusiness.routes.js';
 import { mountAdminMedia } from './adminMedia.routes.js';
 
 const { id, slug, subcategory, variantId } = pathFields;
@@ -101,6 +102,7 @@ export function createAdminCatalogueRouter({ config, authService, catalogueWrite
     },
   ];
 
+  mountAdminBusiness(router, trusted, config);
   mountAdminMedia(router, { config, origins, mutating, list, respond });
 
   router.get(
