@@ -5,6 +5,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createApp } from '../../app.js';
+import { createDatabase } from '../../config/database.js';
 import { requireTestDatabaseUri } from '../../config/testDatabase.js';
 import {
   AdminBusinessEvent,
@@ -27,6 +28,7 @@ const passwordHash = 'synthetic-test-only';
 
 describe('ADM-03 business management on a disposable replica set', () => {
   let app;
+  let database;
   let authService;
   let admin;
   let customer;
@@ -48,10 +50,13 @@ describe('ADM-03 business management on a disposable replica set', () => {
   beforeAll(async () => {
     const input = requireTestDatabaseUri(process.env.MONGODB_TEST_URI);
     const uri = input.replace(/[^/]+$/, 'adm03_' + randomUUID().replaceAll('-', '') + '_test');
-    await mongoose.connect(requireTestDatabaseUri(uri), {
+    database = createDatabase({
+      uri: requireTestDatabaseUri(uri),
       directConnection: true,
       serverSelectionTimeoutMS: 4000,
+      logger: silentLogger,
     });
+    await database.connect();
     for (const model of [User, AuthSession, ...businessModels]) await model.createIndexes();
     for (const index of customerBusinessIndexes)
       await User.collection.createIndex(index.keys, index.options);
@@ -81,7 +86,7 @@ describe('ADM-03 business management on a disposable replica set', () => {
 
   afterAll(async () => {
     if (mongoose.connection.name?.startsWith('adm03_')) await mongoose.connection.dropDatabase();
-    await mongoose.disconnect();
+    await database?.disconnect();
   });
 
   it('isolates admin and customer sessions, rejects foreign origins and strict query objects', async () => {
@@ -119,6 +124,8 @@ describe('ADM-03 business management on a disposable replica set', () => {
       { id: customer.publicId, emailVerified: true, ordersCount: null, totalSpentPaise: null },
     ]);
     expect(JSON.stringify(phone.body)).not.toMatch(/passwordHash|authVersion|googleUid|_id/);
+    await get('/customers?registeredWindow=7d').expect(200);
+    await get('/customers?registeredFrom=2026-01-01T00:00:00Z').expect(200);
     const unmatched = await get('/customers?q=%5E.*').expect(200);
     expect(unmatched.body.meta.total).toBe(0);
   });

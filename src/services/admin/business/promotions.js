@@ -1,3 +1,5 @@
+import mongoose from 'mongoose';
+
 import { Promotion } from '../../../models/AdminBusiness.js';
 import { Category } from '../../../models/Category.js';
 import { Collection } from '../../../models/Collection.js';
@@ -44,18 +46,28 @@ export function promotionStatus(row, now) {
 }
 
 function statusFilter(status, now) {
-  const unexpired = { $or: [{ endsAt: null }, { endsAt: { $gt: now } }] };
+  const unexpired = { $or: [{ endsAt: null }, { endsAt: mongoose.trusted({ $gt: now }) }] };
   switch (status) {
     case 'archived':
-      return { archivedAt: { $ne: null } };
+      return { archivedAt: mongoose.trusted({ $ne: null }) };
     case 'expired':
-      return { archivedAt: null, endsAt: { $ne: null, $lte: now } };
+      return { archivedAt: null, endsAt: mongoose.trusted({ $ne: null, $lte: now }) };
     case 'disabled':
       return { archivedAt: null, isActive: false, ...unexpired };
     case 'scheduled':
-      return { archivedAt: null, isActive: true, startsAt: { $gt: now }, ...unexpired };
+      return {
+        archivedAt: null,
+        isActive: true,
+        startsAt: mongoose.trusted({ $gt: now }),
+        ...unexpired,
+      };
     case 'active':
-      return { archivedAt: null, isActive: true, startsAt: { $lte: now }, ...unexpired };
+      return {
+        archivedAt: null,
+        isActive: true,
+        startsAt: mongoose.trusted({ $lte: now }),
+        ...unexpired,
+      };
     default:
       return {};
   }
@@ -138,7 +150,10 @@ async function validateTargets(value, session) {
   if (scope !== 'all') {
     const [model, identifier] = proposedTargets[scope];
     const count = await model
-      .countDocuments({ [identifier]: { $in: targetIds }, status: { $ne: 'archived' } })
+      .countDocuments({
+        [identifier]: mongoose.trusted({ $in: targetIds }),
+        status: mongoose.trusted({ $ne: 'archived' }),
+      })
       .session(session)
       .setOptions(businessQuery);
     if (count !== targetIds.length)
@@ -146,7 +161,10 @@ async function validateTargets(value, session) {
   }
   const { customerIds } = value.eligibility;
   if (customerIds.length) {
-    const count = await User.countDocuments({ role: 'customer', publicId: { $in: customerIds } })
+    const count = await User.countDocuments({
+      role: 'customer',
+      publicId: mongoose.trusted({ $in: customerIds }),
+    })
       .session(session)
       .setOptions(businessQuery);
     if (count !== customerIds.length)
@@ -251,7 +269,10 @@ export async function previewPromotion(publicId, { customerId, items }) {
     return previewResult('customer_ineligible');
 
   const productIds = Array.from(new Set(items.map((item) => item.productId)));
-  const products = await Product.find({ publicId: { $in: productIds }, status: 'active' })
+  const products = await Product.find({
+    publicId: mongoose.trusted({ $in: productIds }),
+    status: 'active',
+  })
     .select('publicId categoryId subcategoryId collectionIds')
     .setOptions(businessQuery)
     .lean();
@@ -261,7 +282,10 @@ export async function previewPromotion(publicId, { customerId, items }) {
   if (scope !== 'all') {
     const [model, identifier] = proposedTargets[scope];
     const targets = await model
-      .find({ [identifier]: { $in: targetIds }, status: { $ne: 'archived' } })
+      .find({
+        [identifier]: mongoose.trusted({ $in: targetIds }),
+        status: mongoose.trusted({ $ne: 'archived' }),
+      })
       .select(identifier)
       .setOptions(businessQuery)
       .lean();

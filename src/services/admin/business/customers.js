@@ -1,3 +1,5 @@
+import mongoose from 'mongoose';
+
 import { AdminBusinessEvent } from '../../../models/AdminBusiness.js';
 import { AuthSession } from '../../../models/AuthSession.js';
 import { CommerceOrder } from '../../../models/CommerceOrder.js';
@@ -40,12 +42,14 @@ function customerFilter({ q, status, registeredWindow, registeredFrom, registere
   const filter = { ...customerRole };
   if (status !== 'all') filter.status = status;
   if (registeredWindow !== 'all')
-    filter.createdAt = { $gte: new Date(now - parseInt(registeredWindow, 10) * day) };
+    filter.createdAt = mongoose.trusted({
+      $gte: new Date(now - parseInt(registeredWindow, 10) * day),
+    });
   if (registeredFrom || registeredTo)
-    filter.createdAt = {
+    filter.createdAt = mongoose.trusted({
       ...(registeredFrom ? { $gte: new Date(registeredFrom) } : {}),
       ...(registeredTo ? { $lt: new Date(registeredTo) } : {}),
-    };
+    });
   if (q) {
     const prefix = escapePrefix(q);
     filter.$or = [{ email: prefix }, { fullName: prefix }];
@@ -86,7 +90,7 @@ export async function listCustomers(query) {
       .lean(),
     Object.keys(filter).length === 1 ? null : count(filter),
     count(customerRole),
-    count({ ...customerRole, createdAt: { $gte: new Date(now - 30 * day) } }),
+    count({ ...customerRole, createdAt: mongoose.trusted({ $gte: new Date(now - 30 * day) }) }),
     count({ ...customerRole, status: 'active' }),
   ]);
   const meta = paginationMeta(query, total ?? totalCustomers);
@@ -129,7 +133,7 @@ export async function getCustomer(publicId) {
   ]);
   const authorIds = Array.from(new Set(notes.map((note) => note.actorId)));
   const authors = authorIds.length
-    ? await User.find({ role: 'admin', publicId: { $in: authorIds } })
+    ? await User.find({ role: 'admin', publicId: mongoose.trusted({ $in: authorIds }) })
         .select('publicId fullName')
         .setOptions(businessQuery)
         .lean()
