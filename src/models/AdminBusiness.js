@@ -9,16 +9,25 @@ const publicId = {
   immutable: true,
   required: true,
 };
-const integer = { type: Number, min: 0, validate: Number.isSafeInteger };
-const nullableInteger = {
+const integer = {
   type: Number,
+  cast: false,
   min: 0,
+  validate: {
+    validator: Number.isSafeInteger,
+    message: 'Must be a safe integer',
+  },
+};
+const nullableInteger = (min = 0) => ({
+  type: Number,
+  cast: false,
+  min,
   default: null,
   validate: {
     validator: (value) => value === null || Number.isSafeInteger(value),
     message: 'Must be a safe integer or null',
   },
-};
+});
 const immutableText = { type: String, immutable: true, required: true };
 const promotion = new mongoose.Schema(
   {
@@ -27,8 +36,8 @@ const promotion = new mongoose.Schema(
     code: { type: String, required: true, match: /^[A-Z0-9][A-Z0-9-]{2,39}$/ },
     description: { type: String, maxlength: 500 },
     discountType: { type: String, required: true, enum: ['fixed', 'percentage'] },
-    discountValue: { type: Number, required: true, min: 1 },
-    maxDiscountPaise: nullableInteger,
+    discountValue: { type: Number, cast: false, required: true, min: 1 },
+    maxDiscountPaise: nullableInteger(1),
     minPurchasePaise: integer,
     applicability: embedded({
       scope: {
@@ -42,7 +51,7 @@ const promotion = new mongoose.Schema(
       mode: { type: String, required: true, enum: ['all', 'selected_customers'] },
       customerIds: { type: [String], validate: (items) => items.length <= 200 },
     }),
-    usageLimits: embedded({ totalLimit: nullableInteger, perCustomerLimit: nullableInteger }),
+    usageLimits: embedded({ totalLimit: nullableInteger(1), perCustomerLimit: nullableInteger(1) }),
     redemptionCount: { ...integer, default: 0, immutable: true },
     startsAt: { type: Date, required: true },
     endsAt: { type: Date, default: null },

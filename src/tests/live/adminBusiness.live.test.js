@@ -296,6 +296,41 @@ describe('ADM-03 business management on a disposable replica set', () => {
       maxDiscountPaise: null,
       usageLimits: { totalLimit: null, perCustomerLimit: null },
     });
+    const uncappedPct = await write('post', '/discounts', {
+      name: 'Synthetic uncapped percentage',
+      code: 'SYNTHETIC-20-OPEN',
+      discountType: 'percentage',
+      discountValue: 20,
+      maxDiscountPaise: null,
+      minPurchasePaise: 0,
+      applicability: { scope: 'all', targetIds: [] },
+      eligibility: { mode: 'all', customerIds: [] },
+      usageLimits: { totalLimit: 5, perCustomerLimit: null },
+      startsAt: '2026-01-01T00:00:00Z',
+      endsAt: null,
+    }).expect(201);
+    const cappedUpdate = await write('patch', '/discounts/' + uncappedPct.body.data.discount.id, {
+      revision: 0,
+      maxDiscountPaise: 5000,
+    }).expect(200);
+    expect(cappedUpdate.body.data.discount.maxDiscountPaise).toBe(5000);
+    const clearedCap = await write('patch', '/discounts/' + uncappedPct.body.data.discount.id, {
+      revision: 1,
+      maxDiscountPaise: null,
+      usageLimits: { totalLimit: null, perCustomerLimit: null },
+    }).expect(200);
+    expect(clearedCap.body.data.discount).toMatchObject({
+      maxDiscountPaise: null,
+      usageLimits: { totalLimit: null, perCustomerLimit: null },
+    });
+    for (const invalidBody of [
+      { ...input, code: 'BAD-ZERO-CAP', maxDiscountPaise: 0 },
+      { ...input, code: 'BAD-DEC-CAP', maxDiscountPaise: 10.5 },
+      { ...input, code: 'BAD-ZERO-LIM', usageLimits: { totalLimit: 0, perCustomerLimit: null } },
+      { ...input, code: 'BAD-STR-LIM', usageLimits: { totalLimit: '10', perCustomerLimit: null } },
+    ]) {
+      await write('post', '/discounts', invalidBody).expect(400);
+    }
     expect(
       await AdminBusinessEvent.countDocuments({ domain: 'discounts', resourceId: created.id }),
     ).toBe(4);
