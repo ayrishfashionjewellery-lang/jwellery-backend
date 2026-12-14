@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const boundedDecimal = (max) =>
+export const boundedDecimal = (max) =>
   z
     .string()
     .regex(/^[1-9]\d{0,3}$/)

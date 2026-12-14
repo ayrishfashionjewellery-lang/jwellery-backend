@@ -1,0 +1,351 @@
+import { randomUUID } from 'node:crypto';
+
+import mongoose from 'mongoose';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { createApp } from '../../app.js';
+import { requireTestDatabaseUri } from '../../config/testDatabase.js';
+import {
+  AdminBusinessEvent,
+  businessModels,
+  customerBusinessIndexes,
+  Promotion,
+} from '../../models/AdminBusiness.js';
+import { AuthSession } from '../../models/AuthSession.js';
+import { Category } from '../../models/Category.js';
+import { CommerceOrder } from '../../models/CommerceOrder.js';
+import { Product } from '../../models/Product.js';
+import { User } from '../../models/User.js';
+import { adminAccountKey } from '../../services/auth/adminIdentity.js';
+import { createAuthService } from '../../services/auth/authService.js';
+import { silentLogger, testConfig } from '../helpers.js';
+
+const origin = 'http://localhost:5174';
+const base = '/api/v1/admin';
+const passwordHash = 'synthetic-test-only';
+
+describe('ADM-03 business management on a disposable replica set', () => {
+  let app;
+  let authService;
+  let admin;
+  let customer;
+  let adminCookie;
+  let customerCookie;
+
+  const get = (path, cookie = adminCookie) =>
+    request(app)
+      .get(base + path)
+      .set('Cookie', cookie);
+  const write = (method, path, body, site = origin, cookie = adminCookie) => {
+    const client = request(app);
+    return client[method](base + path)
+      .set('Cookie', cookie)
+      .set('Origin', site)
+      .send(body);
+  };
+
+  beforeAll(async () => {
+    const input = requireTestDatabaseUri(process.env.MONGODB_TEST_URI);
+    const uri = input.replace(/[^/]+$/, 'adm03_' + randomUUID().replaceAll('-', '') + '_test');
+    await mongoose.connect(requireTestDatabaseUri(uri), {
+      directConnection: true,
+      serverSelectionTimeoutMS: 4000,
+    });
+    for (const model of [User, AuthSession, ...businessModels]) await model.createIndexes();
+    for (const index of customerBusinessIndexes)
+      await User.collection.createIndex(index.keys, index.options);
+    const verified = { passwordHash, emailVerifiedAt: new Date() };
+    admin = await User.create({
+      ...verified,
+      role: 'admin',
+      email: adminAccountKey('owner-test'),
+      fullName: 'Synthetic owner',
+    });
+    customer = await User.create({
+      ...verified,
+      email: 'radha@example.test',
+      fullName: 'Radha Synthetic',
+      mobile: '+919123456789',
+    });
+    await User.create({ ...verified, email: 'another@example.test', fullName: 'Radha Secondary' });
+    authService = createAuthService();
+    adminCookie = 'ayra_admin_session=' + (await authService.sessions.issue(admin)).secret;
+    customerCookie = 'ayra_session=' + (await authService.sessions.issue(customer)).secret;
+    app = createApp({
+      config: testConfig({ RATE_LIMIT_MAX: '1000' }),
+      logger: silentLogger,
+      authService,
+    });
+  });
+
+  afterAll(async () => {
+    if (mongoose.connection.name?.startsWith('adm03_')) await mongoose.connection.dropDatabase();
+    await mongoose.disconnect();
+  });
+
+  it('isolates admin and customer sessions, rejects foreign origins and strict query objects', async () => {
+    await request(app)
+      .get(base + '/customers')
+      .expect(401);
+    await get('/customers', customerCookie).expect(401);
+    await get('/customers', customerCookie.replace('ayra_session=', 'ayra_admin_session=')).expect(
+      401,
+    );
+    await get('/customers').set('Origin', 'https://untrusted.example.test').expect(403);
+    await get('/customers?q[$ne]=x').expect(400);
+    await get('/customers?pageSize=101').expect(400);
+    await get('/customers?registeredWindow=7d&registeredFrom=2026-01-01T00:00:00Z').expect(400);
+    await get('/customers/' + admin.publicId).expect(404);
+  });
+
+  it('lists only customers with stable bounded pages, normalized phone, and explicit unavailable metrics', async () => {
+    const first = await get('/customers?q=Radha&pageSize=1&sortBy=fullName&sortDir=asc').expect(
+      200,
+    );
+    const second = await get(
+      '/customers?q=Radha&pageSize=1&page=2&sortBy=fullName&sortDir=asc',
+    ).expect(200);
+    expect(first.body.meta).toMatchObject({ total: 2, page: 1, pageSize: 1 });
+    expect(first.body.data.items[0].id).not.toBe(second.body.data.items[0].id);
+    expect(first.body.data.summary).toEqual({
+      totalCustomers: 2,
+      newCustomers30d: 2,
+      activeCustomers: 2,
+      returningCustomers: null,
+    });
+    const phone = await get('/customers?q=9123456789').expect(200);
+    expect(phone.body.data.items).toMatchObject([
+      { id: customer.publicId, emailVerified: true, ordersCount: null, totalSpentPaise: null },
+    ]);
+    expect(JSON.stringify(phone.body)).not.toMatch(/passwordHash|authVersion|googleUid|_id/);
+    const unmatched = await get('/customers?q=%5E.*').expect(200);
+    expect(unmatched.body.meta.total).toBe(0);
+  });
+
+  it('revokes only target customer sessions, supports audited notes and protects administrators', async () => {
+    const path = '/customers/' + customer.publicId;
+    await write(
+      'post',
+      path + '/notes',
+      { body: 'Synthetic internal note' },
+      'https://untrusted.example.test',
+    ).expect(403);
+    await write('post', path + '/notes', { body: 'Synthetic internal note' }).expect(201);
+    await write('patch', '/customers/' + admin.publicId + '/status', {
+      status: 'disabled',
+      reason: 'Synthetic verification',
+    }).expect(404);
+    await write('patch', path + '/status', {
+      status: 'disabled',
+      reason: 'Synthetic verification',
+      expectedStatus: 'active',
+    }).expect(200);
+    expect(await AuthSession.countDocuments({ userId: customer._id })).toBe(0);
+    expect(await AuthSession.countDocuments({ userId: admin._id })).toBe(1);
+    const session = await request(app)
+      .get('/api/v1/auth/session')
+      .set('Cookie', customerCookie)
+      .expect(200);
+    expect(session.body.data.customer).toBeNull();
+    const details = await get(path).expect(200);
+    expect(details.body.data.customer).toMatchObject({
+      status: 'disabled',
+      addresses: null,
+      orders: [],
+      notes: [{ body: 'Synthetic internal note', authorId: admin.publicId }],
+    });
+    await write('patch', path + '/status', {
+      status: 'active',
+      reason: 'Synthetic verification',
+      expectedStatus: 'active',
+    }).expect(409);
+    await write('patch', path + '/status', {
+      status: 'active',
+      reason: 'Synthetic verification',
+      expectedStatus: 'disabled',
+    }).expect(200);
+    const audit = await get('/access/audit').expect(200);
+    expect(audit.body.data.items.map((item) => item.action)).toContain('customer.note_created');
+    expect(JSON.stringify(audit.body)).not.toContain('Synthetic internal note');
+  });
+
+  it('returns bounded owned sandbox order summaries without contact or delivery details', async () => {
+    const syntheticOrder = {
+      publicId: 'synthetic-order',
+      customerId: customer._id,
+      placedAt: new Date(),
+      orderState: 'confirmed',
+      fulfilmentState: 'unfulfilled',
+      paymentState: 'paid',
+      totals: { payablePaise: 2500 },
+      sandbox: true,
+      contact: { email: 'private-order@example.test' },
+    };
+    await CommerceOrder.collection.insertMany([
+      syntheticOrder,
+      { ...syntheticOrder, publicId: 'unrelated-order', customerId: admin._id },
+    ]);
+    const details = await get('/customers/' + customer.publicId).expect(200);
+    expect(details.body.data.customer.orders).toMatchObject([
+      { publicId: 'synthetic-order', sandbox: true, totalPaise: 2500 },
+    ]);
+    expect(details.body.data.customer.ordersCount).toBeNull();
+    expect(JSON.stringify(details.body)).not.toMatch(
+      /private-order|unrelated-order|deliveryAddress/,
+    );
+  });
+
+  it('deduplicates codes, enforces revisions and previews eligibility without reserving redemptions', async () => {
+    const category = await Category.create({
+      slug: 'synthetic',
+      name: 'Synthetic',
+      status: 'active',
+    });
+    const product = await Product.create({
+      publicId: 'synthetic-product',
+      slug: 'synthetic-product',
+      name: 'Synthetic product',
+      description: 'Synthetic catalogue product fixture',
+      categoryId: category._id,
+      status: 'active',
+    });
+    const input = {
+      name: 'Synthetic ten percent',
+      code: ' synthetic-10 ',
+      discountType: 'percentage',
+      discountValue: 10.25,
+      startsAt: '2020-01-01T00:00:00+05:30',
+      minPurchasePaise: 1000,
+      maxDiscountPaise: 300,
+      applicability: { scope: 'categories', targetIds: ['synthetic'] },
+      eligibility: { mode: 'selected_customers', customerIds: [customer.publicId] },
+      usageLimits: { totalLimit: 10, perCustomerLimit: 1 },
+    };
+    const duplicate = await Promise.all([
+      write('post', '/discounts', input),
+      write('post', '/discounts', { ...input, code: 'SYNTHETIC-10' }),
+    ]);
+    expect(duplicate.map((response) => response.status).sort()).toEqual([201, 409]);
+    const created = duplicate.find((response) => response.status === 201).body.data.discount;
+    expect(created).toMatchObject({
+      code: 'SYNTHETIC-10',
+      status: 'disabled',
+      startsAt: '2019-12-31T18:30:00.000Z',
+    });
+    const path = '/discounts/' + created.id;
+    await write('post', '/discounts', {
+      ...input,
+      code: 'SYNTHETIC-11',
+      eligibility: { mode: 'first_order', customerIds: [] },
+    }).expect(400);
+    const edits = await Promise.all([
+      write('patch', path, { revision: 0, name: 'Synthetic update A' }),
+      write('patch', path, { revision: 0, name: 'Synthetic update B' }),
+    ]);
+    expect(edits.map((response) => response.status).sort()).toEqual([200, 409]);
+    expect(
+      edits.find((response) => response.status === 200).body.data.discount.maxDiscountPaise,
+    ).toBe(300);
+    await write('patch', path + '/status', { isActive: true, revision: 1 }).expect(200);
+    const items = [{ productId: product.publicId, subtotalPaise: 3500 }];
+    const denied = await write('post', path + '/preview', { items }).expect(200);
+    expect(denied.body.data.preview).toMatchObject({
+      eligible: false,
+      reason: 'customer_ineligible',
+    });
+    const allowed = await write('post', path + '/preview', {
+      items,
+      customerId: customer.publicId,
+    }).expect(200);
+    expect(allowed.body.data.preview).toMatchObject({
+      eligible: true,
+      discountPaise: 300,
+      applied: false,
+      redemptionReserved: false,
+    });
+    expect(await Promotion.findOne({ publicId: created.id }).distinct('redemptionCount')).toEqual([
+      0,
+    ]);
+    const active = await get('/discounts?status=active').expect(200);
+    expect(active.body.meta.total).toBe(1);
+    await write('delete', path, { revision: 2 }).expect(200);
+    await write('patch', path + '/status', { isActive: true, revision: 3 }).expect(409);
+    expect(
+      await AdminBusinessEvent.countDocuments({ domain: 'discounts', resourceId: created.id }),
+    ).toBe(4);
+  });
+
+  it('keeps staff changes unavailable and preserves the existing owner session and role', async () => {
+    const access = await get('/access').expect(200);
+    expect(access.body.data).toMatchObject({
+      staff: [{ id: admin.publicId, role: 'legacy_admin' }],
+      capabilities: { proposedRolesActive: false, invitations: false, roleAssignment: false },
+    });
+    await write(
+      'post',
+      '/access/invitations',
+      { role: 'store_owner' },
+      origin,
+      customerCookie,
+    ).expect(401);
+    await write('post', '/access/invitations', { role: 'store_owner' }).expect(503);
+    await write('patch', '/access/staff/' + admin.publicId + '/status', {
+      status: 'disabled',
+    }).expect(503);
+    await write('patch', '/access/staff/' + admin.publicId + '/role', {
+      role: 'customer_support',
+    }).expect(503);
+    expect(await AuthSession.countDocuments({ userId: admin._id })).toBe(1);
+    expect((await User.findById(admin._id)).status).toBe('active');
+  });
+
+  it('applies the existing API rate limit to authenticated business routes', async () => {
+    const limited = createApp({
+      config: testConfig({ RATE_LIMIT_MAX: '2' }),
+      logger: silentLogger,
+      authService,
+    });
+    const check = (path) =>
+      request(limited)
+        .get(base + path)
+        .set('Cookie', adminCookie);
+    await check('/customers').expect(200);
+    await check('/discounts').expect(200);
+    const limitedResponse = await check('/access').expect(429);
+    expect(limitedResponse.body.error.code).toBe('RATE_LIMITED');
+  });
+
+  it('measures indexed directory queries with 2,500 synthetic additional customers', async () => {
+    await User.collection.insertMany(
+      Array.from({ length: 2500 }, (_, i) => ({
+        publicId: randomUUID(),
+        email: 'synthetic-' + i + '@example.test',
+        fullName: 'Synthetic ' + String(i).padStart(4, '0'),
+        role: 'customer',
+        status: 'active',
+        createdAt: new Date(1_780_000_000_000 + i * 1000),
+      })),
+    );
+    const report = await User.find({ role: 'customer', status: 'active' })
+      .sort({ createdAt: -1, publicId: -1 })
+      .limit(20)
+      .lean()
+      .explain('executionStats');
+    expect(report.executionStats.nReturned).toBe(20);
+    expect(report.executionStats.totalDocsExamined).toBeLessThanOrEqual(25);
+    const start = performance.now();
+    const response = await get('/customers?status=active&pageSize=20').expect(200);
+    expect(response.body.meta.total).toBe(2502);
+    process.stdout.write(
+      'ADM03_CUSTOMER_DIRECTORY ' +
+        JSON.stringify({
+          customerCount: response.body.meta.total,
+          pageDocumentsExamined: report.executionStats.totalDocsExamined,
+          pageKeysExamined: report.executionStats.totalKeysExamined,
+          httpMs: Math.round(performance.now() - start),
+        }) +
+        '\n',
+    );
+  });
+});
