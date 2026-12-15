@@ -5,6 +5,47 @@ import { describeMongoConnectFailure } from '../utils/mongoConnectDiagnostic.js'
 const READY_STATE_CONNECTED = 1;
 const DEFAULT_PING_TIMEOUT_MS = 2000;
 
+const ATLAS_AUTH_SOURCES = new Set(['admin', '$external']);
+
+/** The query value, or `undefined` when the URI does not set authSource. Never returns the URI. */
+export function explicitAuthSource(uri) {
+  if (typeof uri !== 'string' || !uri.includes('?')) return undefined;
+  const query = uri.split('#', 1)[0].split('?')[1] ?? '';
+  const entry = query.split('&').find((part) => /^authSource=/i.test(part));
+  if (!entry) return undefined;
+  try {
+    return decodeURIComponent(entry.slice(entry.indexOf('=') + 1));
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Atlas SCRAM users authenticate against `admin`. When an SRV URI omits authSource, the
+ * driver would otherwise use the selected database. An explicit authSource is preserved.
+ * Non-SRV URIs are unchanged.
+ */
+export function resolveSrvAuthOptions(uri) {
+  if (typeof uri !== 'string' || !/^mongodb\+srv:\/\//i.test(uri)) return {};
+  if (explicitAuthSource(uri) !== undefined) return {};
+  return { authSource: 'admin' };
+}
+
+/**
+ * Safe validation message when an explicit SRV authSource is not the Atlas admin database
+ * or `$external`. The supplied source is not included.
+ */
+export function atlasAuthSourceConflict(uri) {
+  if (typeof uri !== 'string' || !/^mongodb\+srv:\/\//i.test(uri)) return null;
+  const specified = explicitAuthSource(uri);
+  if (specified === undefined || ATLAS_AUTH_SOURCES.has(specified)) return null;
+  return (
+    'explicit authSource conflicts with Atlas authentication. Atlas database users ' +
+    'authenticate against admin. Remove authSource or set it to admin; do not use the ' +
+    'application database as the authentication source'
+  );
+}
+
 // Reject unknown filter fields rather than risk broadening a query. Only use server-built filters.
 mongoose.set('strictQuery', 'throw');
 mongoose.set('sanitizeFilter', true);
@@ -108,6 +149,7 @@ export function createDatabase({
       pendingConnection = mongooseInstance
         .connect(uri, {
           ...(dbName ? { dbName } : {}),
+          ...resolveSrvAuthOptions(uri),
           serverSelectionTimeoutMS,
           connectTimeoutMS: serverSelectionTimeoutMS,
           maxPoolSize,

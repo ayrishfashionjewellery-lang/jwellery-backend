@@ -2,7 +2,11 @@ import { EventEmitter } from 'node:events';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { createDatabase } from '../config/database.js';
+import {
+  atlasAuthSourceConflict,
+  createDatabase,
+  resolveSrvAuthOptions,
+} from '../config/database.js';
 import { redactConnectionStrings } from '../utils/redact.js';
 
 import { silentLogger } from './helpers.js';
@@ -180,7 +184,7 @@ describe('createDatabase (mocked driver)', () => {
     await expect(db.connect()).resolves.toBe(true);
     expect(matched.connect).toHaveBeenCalledWith(
       'mongodb+srv://cluster.example.net/?retryWrites=true',
-      expect.objectContaining({ dbName: 'ayra_production' }),
+      expect.objectContaining({ dbName: 'ayra_production', authSource: 'admin' }),
     );
 
     const wrong = fakeMongoose();
@@ -196,6 +200,57 @@ describe('createDatabase (mocked driver)', () => {
     });
     await expect(mismatchedDb.connect()).rejects.toThrow(/does not match configured database/);
     expect(wrong.disconnect).toHaveBeenCalledOnce();
+  });
+});
+
+describe('resolveSrvAuthOptions', () => {
+  it('authenticates an Atlas SRV URI against admin only when authSource is absent', () => {
+    expect(resolveSrvAuthOptions('mongodb+srv://cluster.example.net/ayra_production')).toEqual({
+      authSource: 'admin',
+    });
+    expect(
+      resolveSrvAuthOptions(
+        'mongodb+srv://cluster.example.net/ayra_production?retryWrites=true&w=majority',
+      ),
+    ).toEqual({ authSource: 'admin' });
+  });
+
+  it('preserves an explicit authSource, including one that conflicts with Atlas', () => {
+    const conflicting =
+      'mongodb+srv://user:s3cret@cluster.example.net/ayra_production?retryWrites=true&authSource=ayra_production';
+    expect(resolveSrvAuthOptions(conflicting)).toEqual({});
+    expect(atlasAuthSourceConflict(conflicting)).toMatch(/authenticate against admin/);
+    expect(atlasAuthSourceConflict(conflicting)).not.toContain('s3cret');
+    expect(atlasAuthSourceConflict(conflicting)).not.toContain('ayra_production');
+    expect(
+      resolveSrvAuthOptions('mongodb+srv://cluster.example.net/ayra_production?authSource=admin'),
+    ).toEqual({});
+    expect(
+      atlasAuthSourceConflict('mongodb+srv://cluster.example.net/ayra_production?authSource=admin'),
+    ).toBeNull();
+    expect(
+      resolveSrvAuthOptions(
+        'mongodb+srv://cluster.example.net/ayra_production?authSource=$external',
+      ),
+    ).toEqual({});
+    expect(
+      resolveSrvAuthOptions('mongodb+srv://cluster.example.net/ayra_production?authSource=operator_db'),
+    ).toEqual({});
+    expect(resolveSrvAuthOptions('mongodb://127.0.0.1:27017/ayra_production')).toEqual({});
+    expect(atlasAuthSourceConflict('mongodb://127.0.0.1:27017/ayra_production?authSource=app')).toBeNull();
+  });
+
+  it('makes the driver authenticate to admin while still selecting ayra_production', async () => {
+    const { MongoClient } = await import('mongodb');
+    const uri =
+      'mongodb+srv://shop-user:s3cret%40pass@cluster0.example.net/ayra_production?retryWrites=true';
+    const client = new MongoClient(uri, {
+      serverSelectionTimeoutMS: 200,
+      dbName: 'ayra_production',
+      ...resolveSrvAuthOptions(uri),
+    });
+    expect(client.options.credentials.source).toBe('admin');
+    expect(client.options.dbName).toBe('ayra_production');
   });
 });
 

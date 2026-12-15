@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { EnvValidationError, loadEnv } from '../config/env.js';
+import { sessionCookie } from '../middlewares/authentication.js';
 
 describe('loadEnv', () => {
   it('applies safe defaults for local development', () => {
@@ -15,6 +16,8 @@ describe('loadEnv', () => {
       database: { uri: undefined },
     });
     expect(Object.isFrozen(config)).toBe(true);
+    expect(sessionCookie(config.isProduction, 'customer').name).toBe('ayra_session');
+    expect(sessionCookie(config.isProduction, 'customer').options.secure).toBe(false);
   });
 
   it('treats empty values as unset', () => {
@@ -41,6 +44,50 @@ describe('loadEnv', () => {
     expect(() => loadEnv({ NODE_ENV: 'production' })).toThrow(
       /MONGODB_URI: is required in production/,
     );
+  });
+
+  it('uses production mode on a Vercel production deployment when NODE_ENV is missing or development', () => {
+    const deployed = {
+      VERCEL_ENV: 'production',
+      NODE_ENV: 'development',
+      MONGODB_URI: 'mongodb+srv://cluster.example.net/ayra_production',
+      CLIENT_ORIGIN: 'https://jwellery-frontend-topaz.vercel.app',
+      ADMIN_ORIGIN: 'https://jwellery-frontend-topaz.vercel.app',
+    };
+
+    const config = loadEnv(deployed);
+    expect(config).toMatchObject({
+      nodeEnv: 'production',
+      isProduction: true,
+      database: { dbName: 'ayra_production' },
+    });
+    expect(sessionCookie(config.isProduction, 'customer')).toEqual({
+      name: '__Host-ayra_session',
+      options: { httpOnly: true, secure: true, sameSite: 'lax', path: '/' },
+    });
+    expect(sessionCookie(config.isProduction, 'admin').name).toBe('__Host-ayra_admin_session');
+    expect(loadEnv({ ...deployed, NODE_ENV: '' }).isProduction).toBe(true);
+    expect(
+      loadEnv({ VERCEL_ENV: 'preview', NODE_ENV: 'development' }).nodeEnv,
+    ).toBe('development');
+    expect(loadEnv({ VERCEL_ENV: 'production', NODE_ENV: 'test' }).nodeEnv).toBe('test');
+  });
+
+  it('reports an explicit Atlas authSource conflict without overriding it or leaking the URI', () => {
+    const uri =
+      'mongodb+srv://user:S3cretPass@cluster0.example.net/ayra_production?authSource=ayra_production';
+    expect(() =>
+      loadEnv({
+        MONGODB_URI: uri,
+        MONGODB_DB_NAME: 'ayra_production',
+      }),
+    ).toThrow(/explicit authSource conflicts with Atlas authentication/);
+    try {
+      loadEnv({ MONGODB_URI: uri, MONGODB_DB_NAME: 'ayra_production' });
+    } catch (error) {
+      expect(error.message).not.toContain('S3cretPass');
+      expect(error.message).not.toContain('mongodb+srv://');
+    }
   });
 
   it('requires https origins in production', () => {

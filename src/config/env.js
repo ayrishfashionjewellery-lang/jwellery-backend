@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { DEFAULT_SESSION_TTL_SECONDS } from '../constants/index.js';
 
+import { atlasAuthSourceConflict } from './database.js';
 import { resolveDatabaseSelection } from './databaseSelection.js';
 import { requireTestDatabaseUri } from './testDatabase.js';
 
@@ -126,6 +127,10 @@ const envSchema = z
         ctx.addIssue({ code: 'custom', path: ['MONGODB_URI'], message: error.message });
       }
     }
+    const authConflict = atlasAuthSourceConflict(env.MONGODB_URI);
+    if (authConflict) {
+      ctx.addIssue({ code: 'custom', path: ['MONGODB_URI'], message: authConflict });
+    }
     const selection = resolveDatabaseSelection({
       nodeEnv: env.NODE_ENV,
       uri: env.MONGODB_URI,
@@ -153,11 +158,27 @@ export class EnvValidationError extends Error {
 }
 
 /**
+ * Vercel sets `VERCEL_ENV` for a production deployment and does not reliably set
+ * `NODE_ENV`. This application's schema otherwise defaults a missing `NODE_ENV` to
+ * development, which disables production validation and secure cookies. An explicit
+ * `NODE_ENV=test` is preserved. Any other value on a Vercel production deployment
+ * is production, including a copied local `NODE_ENV=development`.
+ */
+export function withRuntimeNodeEnv(source) {
+  const nodeEnv = source.NODE_ENV === '' ? undefined : source.NODE_ENV;
+  const vercelEnv = source.VERCEL_TARGET_ENV || source.VERCEL_ENV;
+  if (vercelEnv === 'production' && nodeEnv !== 'production' && nodeEnv !== 'test') {
+    return { ...source, NODE_ENV: 'production' };
+  }
+  return source;
+}
+
+/**
  * Validates environment variables and returns a frozen, camelCased config object.
  * @param {Record<string, string | undefined>} source defaults to process.env
  */
 export function loadEnv(source = process.env) {
-  const result = envSchema.safeParse(source);
+  const result = envSchema.safeParse(withRuntimeNodeEnv(source));
   if (!result.success) {
     throw new EnvValidationError(result.error.issues);
   }
