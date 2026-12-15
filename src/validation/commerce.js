@@ -74,14 +74,47 @@ export const deliveryAddress = z.strictObject({
     .regex(/^[1-9]\d{5}$/),
   country: z.literal('IN'),
 });
-export const address = deliveryAddress.extend({
+const optionalText = (max) =>
+  z
+    .union([
+      z
+        .string()
+        .trim()
+        .max(max)
+        .transform((value) => value || null),
+      z.null(),
+    ])
+    .optional();
+const latitude = z.number().finite().gte(-90).lte(90);
+const longitude = z.number().finite().gte(-180).lte(180);
+const coordinatesTogether = (value) => (value.latitude == null) === (value.longitude == null);
+
+const addressInput = deliveryAddress.extend({
   fullName: text(100),
   mobile,
+  street: optionalText(120),
+  area: optionalText(120),
+  landmark: optionalText(120),
+  label: z.enum(['Home', 'Work', 'Other']).optional(),
+  latitude: latitude.optional(),
+  longitude: longitude.optional(),
   isDefault: z.boolean().optional(),
 });
-export const addressPatch = address
+export const address = addressInput.refine(
+  coordinatesTogether,
+  'Provide both latitude and longitude, or neither',
+);
+export const addressPatch = addressInput
   .partial()
-  .refine((value) => Object.keys(value).length > 0, 'Provide an address update');
+  .refine((value) => Object.keys(value).length > 0, 'Provide an address update')
+  .refine(coordinatesTogether, 'Provide both latitude and longitude, or neither');
+export const geocodeSearch = z.strictObject({
+  query: z.string().trim().min(2).max(120),
+});
+export const geocodePoint = z.strictObject({
+  latitude,
+  longitude,
+});
 export const contact = z.strictObject({
   fullName: text(100),
   mobile,

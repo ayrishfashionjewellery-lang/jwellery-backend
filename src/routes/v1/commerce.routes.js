@@ -11,6 +11,7 @@ import { apiRateLimiter } from '../../middlewares/rateLimiter.js';
 import { validateRequest } from '../../middlewares/validateRequest.js';
 import { requireCatalogueDatabase } from '../../services/catalogue/shared.js';
 import { createCustomerCommerce } from '../../services/commerce/customer.js';
+import { reversePlace, searchPlaces } from '../../services/commerce/geocode.js';
 import { createOrders, guestDigestFrom } from '../../services/commerce/orders.js';
 import { createPayments } from '../../services/commerce/payments.js';
 import { sandboxPolicy } from '../../services/commerce/sandbox.js';
@@ -24,6 +25,8 @@ import {
   addressPatch,
   adminOrderPaging,
   checkoutInput,
+  geocodePoint,
+  geocodeSearch,
   idempotencyKey,
   lineInput,
   mergeBagInput,
@@ -267,22 +270,13 @@ export function buildCommerceRoutes({
     next();
   };
   const trusted = requireTrustedOrigin([config.corsOrigins[0]]);
-  const resolveIdentity = (req) =>
-    resolveSessionIdentity(req, config, authService?.sessions, 'customer');
   const authenticate = (role) =>
     requireAuthentication((req) => {
       if (!authService) throw ApiError.serviceUnavailable('Authentication is unavailable');
       return resolveSessionIdentity(req, config, authService.sessions, role);
     });
-  const optionalActor = async (req) => {
-    // A caller with an explicit guest capability accesses that guest order independently.
-    const capability = guest(req);
-    if (capability.guestDigest) return capability;
-    const identity = await resolveIdentity(req);
-    if (!identity) return capability;
-    if (identity.user.role !== 'customer') throw forbidden();
-    return { customerId: identity.userId, auditId: identity.user.id };
-  };
+  const session = authenticate('customer');
+  const customerActor = (req) => ({ customerId: req.auth.userId, auditId: req.auth.user.id });
   mountCustomer(router, {
     authenticate: authenticate('customer'),
     trusted,
@@ -301,6 +295,7 @@ export function buildCommerceRoutes({
   router.post(
     '/checkout/validate',
     noStore,
+    session,
     trusted,
     validate({ body: checkoutInput }),
     requireCatalogueDatabase,
@@ -309,24 +304,47 @@ export function buildCommerceRoutes({
   router.post(
     '/checkout/quote',
     noStore,
+    session,
     trusted,
     validate({ body: checkoutInput }),
     requireCatalogueDatabase,
-    result('quote', async (req, { body }) => orders.quote(body, await optionalActor(req))),
+    result('quote', async (req, { body }) => orders.quote(body, customerActor(req))),
+  );
+
+  const geocodeLimit = apiRateLimiter({ windowMs: 60_000, max: 30, id: 'geocode' });
+  router.post(
+    '/geocode/search',
+    noStore,
+    geocodeLimit,
+    session,
+    trusted,
+    validate({ body: geocodeSearch }),
+    async (req, res) => {
+      sendSuccess(req, res, { results: await searchPlaces(input(res).body.query) });
+    },
+  );
+  router.post(
+    '/geocode/reverse',
+    noStore,
+    geocodeLimit,
+    session,
+    trusted,
+    validate({ body: geocodePoint }),
+    async (req, res) => {
+      const { latitude, longitude } = input(res).body;
+      sendSuccess(req, res, { result: await reversePlace(latitude, longitude) });
+    },
   );
 
   router.use('/orders', noStore, apiRateLimiter({ ...config.auth.rateLimit, id: 'guest-orders' }));
   router.post(
     '/orders',
+    session,
     trusted,
     validate({ body: orderInput }),
     requireCatalogueDatabase,
     ready,
-    result(
-      'order',
-      async (req, { body }) => orders.place(body, await optionalActor(req), key(req)),
-      201,
-    ),
+    result('order', async (req, { body }) => orders.place(body, customerActor(req), key(req)), 201),
   );
   router.get(
     '/orders/:id',
@@ -337,13 +355,12 @@ export function buildCommerceRoutes({
   );
   router.post(
     '/orders/:id/payment',
+    session,
     trusted,
     validate({ params: { id: uuid } }),
     requireCatalogueDatabase,
     ready,
-    result('payment', async (req, { params }) =>
-      payments.initiate(params.id, await optionalActor(req)),
-    ),
+    result('payment', async (req, { params }) => payments.initiate(params.id, customerActor(req))),
   );
   for (const [path, handler] of [
     ['cancellation', orders.cancel],
@@ -351,11 +368,12 @@ export function buildCommerceRoutes({
   ]) {
     router.post(
       '/orders/:id/' + path,
+      session,
       trusted,
       validate({ params: { id: uuid } }),
       requireCatalogueDatabase,
       ready,
-      result('order', async (req, { params }) => handler(params.id, await optionalActor(req))),
+      result('order', async (req, { params }) => handler(params.id, customerActor(req))),
     );
   }
   return { router, payments, webhookReady: policy ? ready : (_req, _res, next) => next() };

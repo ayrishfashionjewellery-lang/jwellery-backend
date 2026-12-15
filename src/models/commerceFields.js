@@ -15,6 +15,12 @@ export const contactSchema = embedded({
 export const addressFields = {
   line1: { type: String, required: true },
   line2: String,
+  street: { type: String, maxlength: 120 },
+  area: { type: String, maxlength: 120 },
+  landmark: { type: String, maxlength: 120 },
+  label: { type: String, enum: ['Home', 'Work', 'Other'] },
+  latitude: { type: Number, min: -90, max: 90 },
+  longitude: { type: Number, min: -180, max: 180 },
   city: { type: String, required: true },
   state: { type: String, required: true },
   pinCode: { type: String, required: true },

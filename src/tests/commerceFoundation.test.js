@@ -14,7 +14,12 @@ import {
   createSandboxPolicy,
   sandboxPolicy,
 } from '../services/commerce/sandbox.js';
-import { addressPatch, checkoutInput, lineInput } from '../validation/commerce.js';
+import {
+  address as addressInput,
+  addressPatch,
+  checkoutInput,
+  lineInput,
+} from '../validation/commerce.js';
 import { buildTestApp } from './helpers.js';
 
 const address = {
@@ -60,6 +65,58 @@ describe('Phase 17 validation and boundaries', () => {
 
   it.each([0, -1, 1.5, 11, '2'])('rejects invalid line quantity %j', (quantity) => {
     expect(lineInput.safeParse({ productId: 'p', variantId: 'v', quantity }).success).toBe(false);
+  });
+
+  it('keeps a saved address compatible and rejects a client-supplied owner or a lone coordinate', () => {
+    const saved = {
+      fullName: 'Fixture Customer',
+      mobile: '9876543210',
+      ...address,
+      street: 'Test Lane',
+      area: 'Shivaji Nagar',
+      landmark: '',
+      label: 'Home',
+      latitude: 18.5204,
+      longitude: 73.8567,
+      isDefault: true,
+    };
+    const parsed = addressInput.parse(saved);
+    expect(parsed).toMatchObject({
+      line1: 'Test Lane',
+      street: 'Test Lane',
+      area: 'Shivaji Nagar',
+      landmark: null,
+      label: 'Home',
+      latitude: 18.5204,
+      longitude: 73.8567,
+    });
+    expect(addressInput.safeParse({ ...saved, customerId: 'someone-else' }).success).toBe(false);
+    expect(addressInput.safeParse({ ...saved, longitude: undefined }).success).toBe(false);
+    expect(addressInput.safeParse({ ...saved, latitude: 91, longitude: 10 }).success).toBe(false);
+    expect(
+      addressInput.parse({ fullName: saved.fullName, mobile: saved.mobile, ...address }).line1,
+    ).toBe('Test Lane');
+  });
+
+  it('fails closed for address, geocoding and checkout when no customer session exists', async () => {
+    const app = buildTestApp();
+    await request(app).get('/api/v1/me/addresses').expect(503);
+    await request(app)
+      .post('/api/v1/geocode/search')
+      .set('Origin', 'http://localhost:5173')
+      .send({ query: 'Pune' })
+      .expect(503);
+    await request(app)
+      .post('/api/v1/checkout/quote')
+      .set('Origin', 'http://localhost:5173')
+      .send(checkout)
+      .expect(503);
+    await request(app)
+      .post('/api/v1/orders')
+      .set('Origin', 'http://localhost:5173')
+      .set('Idempotency-Key', 'test-order-key-2')
+      .send({ quoteId: randomUUID() })
+      .expect(503);
   });
 
   it('rejects client-supplied prices and duplicate checkout variants', () => {

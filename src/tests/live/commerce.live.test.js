@@ -411,7 +411,7 @@ describe('Phase 17 commerce using an isolated replica set', () => {
     ).toEqual([]);
   });
 
-  it('validates guest checkout and fails closed in production even with an injected sandbox policy', async () => {
+  it('requires a customer session and fails closed in production even with an injected sandbox policy', async () => {
     const item = await inventory(200);
     const production = loadEnv({
       NODE_ENV: 'production',
@@ -427,12 +427,12 @@ describe('Phase 17 commerce using an isolated replica set', () => {
       commerceSandbox: policy,
     });
     const publicRequest = { target, origin: 'https://store.example.test' };
-    const response = await send(
-      'post',
-      '/checkout/quote',
-      checkout([item.line]),
-      publicRequest,
-    ).expect(200);
+    const hostCookie = cookies.alice.replace('ayra_session=', '__Host-ayra_session=');
+    await send('post', '/checkout/quote', checkout([item.line]), publicRequest).expect(401);
+    const response = await send('post', '/checkout/quote', checkout([item.line]), {
+      ...publicRequest,
+      cookies: hostCookie,
+    }).expect(200);
     expect(response.body.data.quote).toMatchObject({
       status: 'incomplete',
       lines: [expect.objectContaining({ availableQuantity: 10 })],
@@ -447,11 +447,12 @@ describe('Phase 17 commerce using an isolated replica set', () => {
       },
       blockers: expect.arrayContaining(['PAYMENT_PROVIDER_UNAVAILABLE']),
     });
+    await send('post', '/checkout/validate', checkout([item.line]), publicRequest).expect(401);
     await send(
       'post',
       '/checkout/validate',
       checkout([{ ...item.line, productId: 'wrong-product' }]),
-      publicRequest,
+      { ...publicRequest, cookies: hostCookie },
     )
       .expect(200)
       .expect(({ body }) => expect(body.data.validation.lines[0].status).toBe('removed'));
@@ -460,6 +461,12 @@ describe('Phase 17 commerce using an isolated replica set', () => {
       '/orders',
       { quoteId: randomUUID() },
       { ...publicRequest, key: makeKey() },
+    ).expect(401);
+    await send(
+      'post',
+      '/orders',
+      { quoteId: randomUUID() },
+      { ...publicRequest, cookies: hostCookie, key: makeKey() },
     ).expect(503);
     await send('post', '/orders/' + randomUUID() + '/payment', undefined, publicRequest).expect(
       503,
@@ -559,30 +566,16 @@ describe('Phase 17 commerce using an isolated replica set', () => {
     expect((await CheckoutQuote.findOne({ publicId: multi.quoteId })).consumedAt).toBeUndefined();
   });
 
-  it('requires the guest capability, stores only its digest, and never links by email', async () => {
+  it('rejects checkout and order placement without a customer session', async () => {
     const item = await inventory(3);
-    const guestCheckout = await quote([item.line]);
-    const guestToken = guestCheckout.guestToken;
-    expect(guestToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    await send(
-      'post',
-      '/orders',
-      { quoteId: guestCheckout.quoteId },
-      { cookies: cookies.alice, key: makeKey() },
-    ).expect(404);
-    const placement = await place(guestCheckout).expect(201);
-    const id = placement.body.data.order.id;
-    await get('/orders/' + id).expect(404);
-    await get('/orders/' + id, { token: randomBytes(32).toString('base64url') }).expect(404);
-    await get('/me/orders/' + id, { cookies: cookies.alice }).expect(404);
-    const authorized = await get('/orders/' + id, { token: guestToken }).expect(200);
-    expect(authorized.text).not.toMatch(
-      /contact|deliveryAddress|guestDigest|variantRef|Fixture Private Lane/,
-    );
-    const stored = await CommerceOrder.findOne({ publicId: id }).select('+guestDigest').lean();
-    expect(stored.guestDigest).toMatch(/^[a-f0-9]{64}$/);
-    expect(stored.guestDigest).not.toBe(guestToken);
-    expect(stored.customerId).toBeUndefined();
+    const quotes = await CheckoutQuote.countDocuments();
+    const orders = await CommerceOrder.countDocuments();
+    await send('post', '/checkout/quote', checkout([item.line])).expect(401);
+    await send('post', '/checkout/validate', checkout([item.line])).expect(401);
+    await send('post', '/orders', { quoteId: randomUUID() }, { key: makeKey() }).expect(401);
+    await get('/me/addresses').expect(401);
+    expect(await CheckoutQuote.countDocuments()).toBe(quotes);
+    expect(await CommerceOrder.countDocuments()).toBe(orders);
   });
 
   it('releases reservations on cancel and expiry exactly once', async () => {
@@ -942,7 +935,7 @@ describe('Phase 17 commerce using an isolated replica set', () => {
         }).expect(200)
       ).body.data;
     const two = { ...item.line, quantity: 2 };
-    const validation = (await results('/checkout/validate', [two])).validation;
+    const validation = (await results('/checkout/validate', [two], cookies.alice)).validation;
     expect(validation).toMatchObject({
       valid: true,
       merchandiseSubtotalPaise: 250100,
@@ -985,9 +978,11 @@ describe('Phase 17 commerce using an isolated replica set', () => {
       variantDescription: null,
     });
     const mismatch = (
-      await results('/checkout/validate', [
-        { ...wrongVariant.line, productId: item.line.productId },
-      ])
+      await results(
+        '/checkout/validate',
+        [{ ...wrongVariant.line, productId: item.line.productId }],
+        cookies.alice,
+      )
     ).validation;
     expect(mismatch.lines[0]).toMatchObject({
       status: 'removed',
@@ -1005,7 +1000,7 @@ describe('Phase 17 commerce using an isolated replica set', () => {
         },
       },
     );
-    const rejectMedia = (await results('/checkout/validate', [two])).validation;
+    const rejectMedia = (await results('/checkout/validate', [two], cookies.alice)).validation;
     expect(rejectMedia.lines[0].display).toEqual({
       name: 'Fixture Original',
       slug: item.line.productId,
@@ -1087,7 +1082,10 @@ describe('Phase 17 commerce using an isolated replica set', () => {
         ['wishlist', () => get('/me/wishlist', { cookies: cookie }), 'items', wishCount, 4],
         [
           'validation',
-          () => send('post', '/checkout/validate', checkout(lines.slice(0, lineCount))),
+          () =>
+            send('post', '/checkout/validate', checkout(lines.slice(0, lineCount)), {
+              cookies: cookie,
+            }),
           'lines',
           lineCount,
           4,
@@ -1097,6 +1095,7 @@ describe('Phase 17 commerce using an isolated replica set', () => {
           () =>
             send('post', '/checkout/quote', checkout(lines.slice(0, lineCount)), {
               target: displayApp,
+              cookies: cookie,
             }),
           'lines',
           lineCount,
@@ -1149,12 +1148,13 @@ describe('Phase 17 commerce using an isolated replica set', () => {
     const item = await inventory(2);
     const response = await send('post', '/checkout/quote', checkout([item.line]), {
       target,
+      cookies: cookies.alice,
     }).expect(200);
-    const token = response.body.data.quote.guestToken;
+    expect(response.body.data.quote.guestToken).toBeUndefined();
     const unknown = '/orders/' + randomUUID();
-    await get(unknown, { target, token }).expect(404);
-    await get(unknown + '?private=' + token, { target, token }).expect(429);
-    expect(lines.join('')).not.toContain(token);
+    await get(unknown, { target }).expect(404);
+    await get(unknown + '?private=not-a-capability', { target }).expect(429);
+    expect(lines.join('')).not.toContain('not-a-capability');
     expect(lines.join('')).not.toContain(contact.email);
     expect(lines.join('')).not.toContain(delivery.line1);
   });
