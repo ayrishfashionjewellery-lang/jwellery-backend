@@ -415,6 +415,7 @@ const listingProjection = {
   priceFromPaise: 1,
   priceToPaise: 1,
   anyAvailable: 1,
+  anyDemonstration: 1,
   variantCount: 1,
   images: {
     $map: {
