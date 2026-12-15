@@ -121,6 +121,17 @@ describe('loadEnv', () => {
     expect(() => loadEnv({ ...env, ADMIN_ORIGIN: origin + '/admin' })).toThrow(/ADMIN_ORIGIN/);
   });
 
+  it('merges EXTRA_CORS_ORIGINS into the allowlist for domain cutover', () => {
+    const config = loadEnv({
+      NODE_ENV: 'production',
+      MONGODB_URI: 'mongodb+srv://cluster.example.net/app',
+      CLIENT_ORIGIN: 'https://www.example.com',
+      ADMIN_ORIGIN: 'https://www.example.com',
+      EXTRA_CORS_ORIGINS: 'https://legacy.example.com, https://www.example.com',
+    });
+    expect(config.corsOrigins).toEqual(['https://www.example.com', 'https://legacy.example.com']);
+  });
+
   it('never echoes supplied values in the error message', () => {
     const secretUri = 'mysql://admin:SuperSecret123@db.internal/shop';
 

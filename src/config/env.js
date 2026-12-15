@@ -83,6 +83,22 @@ const envSchema = z
     ),
     CLIENT_ORIGIN: optional(origin.default('http://localhost:5173')),
     ADMIN_ORIGIN: optional(origin.default('http://localhost:5174')),
+    /**
+     * Optional comma-separated extra browser origins allowed for CORS/CSRF during
+     * domain cutover (for example the previous Vercel alias alongside www).
+     */
+    EXTRA_CORS_ORIGINS: optional(
+      z
+        .string()
+        .default('')
+        .transform((value) =>
+          value
+            .split(',')
+            .map((entry) => entry.trim())
+            .filter(Boolean),
+        )
+        .pipe(z.array(origin).max(8)),
+    ),
     LOG_LEVEL: optional(z.enum(LOG_LEVELS).default('info')),
     TRUST_PROXY: optional(integer(0, 10).default(0)),
     JSON_BODY_LIMIT: optional(
@@ -145,6 +161,15 @@ const envSchema = z
           ctx.addIssue({ code: 'custom', path: [name], message: 'must use https in production' });
         }
       }
+      for (const [index, value] of env.EXTRA_CORS_ORIGINS.entries()) {
+        if (!value.startsWith('https://')) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['EXTRA_CORS_ORIGINS', index],
+            message: 'must use https in production',
+          });
+        }
+      }
     }
   });
 
@@ -196,7 +221,9 @@ export function loadEnv(source = process.env) {
     logLevel: env.LOG_LEVEL,
     trustProxy: env.TRUST_PROXY,
     jsonBodyLimit: env.JSON_BODY_LIMIT,
-    corsOrigins: Object.freeze([...new Set([env.CLIENT_ORIGIN, env.ADMIN_ORIGIN])]),
+    corsOrigins: Object.freeze([
+      ...new Set([env.CLIENT_ORIGIN, env.ADMIN_ORIGIN, ...env.EXTRA_CORS_ORIGINS]),
+    ]),
     rateLimit: Object.freeze({ windowMs: env.RATE_LIMIT_WINDOW_MS, max: env.RATE_LIMIT_MAX }),
     database: Object.freeze({
       uri: env.MONGODB_URI,
