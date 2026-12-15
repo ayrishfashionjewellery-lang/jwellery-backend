@@ -7,7 +7,7 @@ import { cloudinaryReady } from './cloudinary.js';
 
 const settingsId = 'store-settings';
 const settingsStore = () => mongoose.connection.db.collection(catalogueControlCollection);
-const defaultDisplayName = 'AYRA — Artificial Jewellery';
+const defaultDisplayName = 'Ayrish Jewels';
 
 function generalResponse(row) {
   return {

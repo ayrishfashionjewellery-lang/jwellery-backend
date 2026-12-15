@@ -37,7 +37,7 @@ export function encodeBase32(bytes) {
 }
 
 /** Builds a standard `otpauth://` provisioning URI without touching or writing logs. */
-export function buildTotpUri({ issuer = 'AYRA Operations', email, seed }) {
+export function buildTotpUri({ issuer = 'Ayrish Jewels Admin', email, seed }) {
   const secret = encodeBase32(seed);
   const label = `${encodeURIComponent(issuer)}:${encodeURIComponent(email)}`;
   return {

@@ -10,7 +10,11 @@ import { publicUser } from './sessions.js';
 
 const duplicate = (error) => error?.code === 11000;
 const linkingRequired = () =>
-  new ApiError(409, 'GOOGLE_LINK_REQUIRED', 'Sign in to your AYRA account before linking Google');
+  new ApiError(
+    409,
+    'GOOGLE_LINK_REQUIRED',
+    'Sign in to your Ayrish Jewels account before linking Google',
+  );
 const linkConflict = () =>
   new ApiError(
     409,

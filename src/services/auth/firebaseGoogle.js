@@ -115,7 +115,7 @@ export function createGoogleTokenVerifier({
     }
 
     const name = typeof claims.name === 'string' ? claims.name.trim() : '';
-    return { uid: claims.uid, email: email.data, fullName: name.slice(0, 100) || 'AYRA customer' };
+    return { uid: claims.uid, email: email.data, fullName: name.slice(0, 100) || 'Ayrish Jewels customer' };
   };
 }
 

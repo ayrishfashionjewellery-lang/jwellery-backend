@@ -17,7 +17,7 @@ describe('administrator provisioning helper', () => {
     });
     expect(secret).toBe('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ');
     expect(otpauthUri).toBe(
-      'otpauth://totp/AYRA%20Operations:ops%40ayra.example?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=AYRA%20Operations&algorithm=SHA1&digits=6&period=30',
+      'otpauth://totp/Ayrish%20Jewels%20Admin:ops%40ayra.example?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ayrish%20Jewels%20Admin&algorithm=SHA1&digits=6&period=30',
     );
     expect(totpCode(rfcSeed, 1)).toBe('287082');
   });

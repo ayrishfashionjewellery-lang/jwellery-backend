@@ -66,9 +66,9 @@ describe('Firebase Google verification', () => {
     expect(initialize).toHaveBeenCalledTimes(2);
   });
 
-  it('defaults fullName to AYRA customer when the claim is empty', async () => {
+  it('defaults fullName to Ayrish Jewels customer when the claim is empty', async () => {
     const { verify } = verifier({ ...claims, name: '   ' });
-    await expect(verify(token)).resolves.toMatchObject({ fullName: 'AYRA customer' });
+    await expect(verify(token)).resolves.toMatchObject({ fullName: 'Ayrish Jewels customer' });
   });
 
   it.each([
