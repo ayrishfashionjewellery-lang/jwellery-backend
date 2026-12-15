@@ -380,7 +380,12 @@ export function createCustomerCommerce(
     },
 
     async getWishlist(id) {
-      return wishlist(stateOf(await record(id)), undefined, mediaOrigins, demonstrationAvailability);
+      return wishlist(
+        stateOf(await record(id)),
+        undefined,
+        mediaOrigins,
+        demonstrationAvailability,
+      );
     },
     setSaved(id, productId, saved) {
       return mutate(id, presentWishlist, async (state, session) => {

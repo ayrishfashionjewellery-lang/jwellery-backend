@@ -126,7 +126,10 @@ export async function validateCartLines(
       variant.currency === 'INR';
     const commercial = Boolean(publiclyVisible && variant.saleEnabled && priced);
     const demonstration = Boolean(
-      !commercial && demonstrationAvailability && publiclyVisible && pricedForDemonstration(variant),
+      !commercial &&
+      demonstrationAvailability &&
+      publiclyVisible &&
+      pricedForDemonstration(variant),
     );
     if (!commercial && !demonstration) return unavailable('unavailable');
 

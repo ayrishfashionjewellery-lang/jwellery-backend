@@ -430,7 +430,11 @@ const listingProjection = {
  * Builds the listing pipeline. Pass the result of loadPublicTaxonomy() to resolve taxonomy
  * inline; without it the pipeline keeps the equivalent per-product taxonomy lookups.
  */
-export function cataloguePipeline(query, inline = null, { demonstrationAvailability = false } = {}) {
+export function cataloguePipeline(
+  query,
+  inline = null,
+  { demonstrationAvailability = false } = {},
+) {
   const match = { ...active, demonstration: { $ne: true }, ...scopeIds(query, inline) };
   if (query.excludeProductId) match.publicId = { $ne: query.excludeProductId };
   if (query.view === 'new-arrivals') match.newArrival = true;

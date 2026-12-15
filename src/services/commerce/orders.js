@@ -205,7 +205,8 @@ export function createOrders({
     async quote(input, actor) {
       const validation = await checkout(input);
       const rules = activeSandboxPolicy(policy);
-      if (validation.demonstration || !rules || !validation.valid) return incompleteQuote(validation);
+      if (validation.demonstration || !rules || !validation.valid)
+        return incompleteQuote(validation);
       ensureOption(input);
       const at = now();
       const guestToken = actor?.customerId ? undefined : newSecret();

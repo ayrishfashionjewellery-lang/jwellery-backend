@@ -16,6 +16,8 @@ import { User } from '../../models/User.js';
 import { adminAccountKey } from '../../services/auth/adminIdentity.js';
 import { createAuthService } from '../../services/auth/authService.js';
 import { validateCartLines } from '../../services/catalogue/cartValidation.js';
+import { DEMONSTRATION_QUANTITY } from '../../services/catalogue/demonstrationAvailability.js';
+import { createOrders } from '../../services/commerce/orders.js';
 import { cataloguePipeline } from '../../services/catalogue/discovery.js';
 import {
   catalogueModels,
@@ -491,6 +493,59 @@ describe('Phase 16 catalogue API against disposable MongoDB', () => {
       'available',
     ]);
     expect(await Inventory.findById(before._id).lean()).toEqual(before);
+  });
+
+  it('adds simulated demonstration quantity without writing inventory or enabling sale', async () => {
+    const id = 'demo-availability-band';
+    const variantId = 'demo-availability-variant';
+    await seedProduct({ publicId: id, slug: id, name: 'Demonstration band' }, [
+      {
+        publicId: variantId,
+        options: { finish: 'gold', size: '6' },
+        pricePaise: 250000,
+        saleEnabled: false,
+      },
+    ]);
+    const inventoryCount = await Inventory.countDocuments();
+    const stored = await ProductVariant.findOne({ publicId: variantId }).lean();
+    const line = { productId: id, variantId, quantity: 1 };
+    expect((await validateCartLines([line])).lines[0].status).toBe('unavailable');
+
+    const open = await validateCartLines([{ ...line, quantity: 2 }], {
+      demonstrationAvailability: true,
+      includeSnapshots: true,
+    });
+    expect(open).toMatchObject({
+      valid: true,
+      demonstration: true,
+      merchandiseSubtotalPaise: 500000,
+      snapshots: [],
+    });
+    expect(open.lines[0]).toMatchObject({
+      status: 'available',
+      availableQuantity: DEMONSTRATION_QUANTITY,
+      unitPricePaise: 250000,
+      demonstration: true,
+    });
+    expect(
+      (
+        await validateCartLines([{ ...line, quantity: DEMONSTRATION_QUANTITY + 1 }], {
+          demonstrationAvailability: true,
+        })
+      ).lines[0].status,
+    ).toBe('quantity-unavailable');
+
+    const quote = await createOrders({ demonstrationAvailability: true }).quote({ lines: [line] });
+    expect(quote).toMatchObject({
+      status: 'incomplete',
+      quoteId: null,
+      blockers: ['COMMERCIAL_PURCHASING_DISABLED', 'PAYMENT_PROVIDER_UNAVAILABLE'],
+    });
+    expect(await Inventory.countDocuments()).toBe(inventoryCount);
+    expect(await ProductVariant.findOne({ publicId: variantId }).lean()).toMatchObject({
+      saleEnabled: false,
+      pricePaise: stored.pricePaise,
+    });
   });
 
   it.each([{ pricePaise: -1 }, { pricePaise: 1.5 }, { pricePaise: '100' }, { currency: 'USD' }])(
