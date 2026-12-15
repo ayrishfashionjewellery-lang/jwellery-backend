@@ -53,6 +53,39 @@ describe('Phase 17 validation and boundaries', () => {
     expect(addressPatch.parse({ line2: null })).toEqual({ line2: null });
   });
 
+  it('accepts a confirmed checkout pin and rejects a single coordinate or an unknown field', () => {
+    const located = checkoutInput.parse({
+      ...checkout,
+      deliveryAddress: {
+        ...address,
+        street: 'Test Lane',
+        area: '',
+        landmark: null,
+        latitude: 18.52,
+        longitude: 73.85,
+      },
+    });
+    expect(located.deliveryAddress).toMatchObject({
+      street: 'Test Lane',
+      area: null,
+      landmark: null,
+      latitude: 18.52,
+      longitude: 73.85,
+    });
+    expect(
+      checkoutInput.safeParse({
+        ...checkout,
+        deliveryAddress: { ...address, latitude: 18.52 },
+      }).success,
+    ).toBe(false);
+    expect(
+      checkoutInput.safeParse({
+        ...checkout,
+        deliveryAddress: { ...address, note: 'gate' },
+      }).success,
+    ).toBe(false);
+  });
+
   it.each([{ country: 'US' }, { pinCode: '011001' }, { pinCode: 411001 }, { state: 'Invalid' }])(
     'rejects invalid checkout delivery geography %j',
     (fields) => {

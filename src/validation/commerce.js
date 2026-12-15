@@ -133,6 +133,15 @@ export const mergeBagInput = z.strictObject({ lines: z.array(lineInput).max(limi
 export const mergeWishlistInput = z.strictObject({
   productIds: z.array(publicIdInput).max(limits.wishlist),
 });
+const checkoutDeliveryAddress = deliveryAddress
+  .extend({
+    street: optionalText(120),
+    area: optionalText(120),
+    landmark: optionalText(120),
+    latitude: latitude.optional(),
+    longitude: longitude.optional(),
+  })
+  .refine(coordinatesTogether, 'Provide both latitude and longitude, or neither');
 export const checkoutInput = z.strictObject({
   version: z.literal(1).optional(),
   lines: lines.refine(
@@ -140,7 +149,7 @@ export const checkoutInput = z.strictObject({
     'Provide one checkout line per variant',
   ),
   contact,
-  deliveryAddress,
+  deliveryAddress: checkoutDeliveryAddress,
   deliveryOptionId: text(80).nullish(),
 });
 export const idempotencyKey = z
