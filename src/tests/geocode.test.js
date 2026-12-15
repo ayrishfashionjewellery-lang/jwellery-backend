@@ -33,7 +33,20 @@ describe('delivery geocoding', () => {
     });
   });
 
-  it('falls back to Nominatim and then reports the lookup as unavailable', async () => {
+  it('searches Photon only and does not send suggest queries to Nominatim', async () => {
+    const fetchImpl = vi.fn(async (url) => {
+      if (String(url).includes('nominatim')) throw new Error('nominatim search is not allowed');
+      return { ok: true, json: async () => ({ features: [] }) };
+    });
+    const geocoder = createGeocoder({ fetchImpl });
+    await expect(geocoder.search('Pune')).resolves.toEqual([]);
+    await expect(geocoder.search('Pune')).resolves.toEqual([]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await expect(geocoder.search('Nashik')).rejects.toMatchObject({ status: 503 });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to Nominatim reverse and then reports the lookup as unavailable', async () => {
     const fetchImpl = vi.fn(async (url) => {
       if (String(url).includes('photon')) return { ok: false, json: async () => ({}) };
       return {
