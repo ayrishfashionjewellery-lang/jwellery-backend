@@ -87,6 +87,40 @@ describe('createDatabase (mocked driver)', () => {
     await expect(database.connect()).rejects.toThrow('ECONNREFUSED');
   });
 
+  it('records a credential-free diagnostic when the driver embeds a connection string', async () => {
+    const mongooseInstance = fakeMongoose();
+    const failure = new Error(
+      'Authentication failed for mongodb+srv://shop-user:s3cret%40pass@cluster0.example.net/ayra_production',
+    );
+    failure.name = 'MongoServerError';
+    failure.code = 18;
+    failure.codeName = 'AuthenticationFailed';
+    mongooseInstance.connect.mockRejectedValue(failure);
+    const database = createDatabase({
+      ...baseOptions,
+      uri: 'mongodb+srv://shop-user:s3cret%40pass@cluster0.example.net/ayra_production',
+      dbName: 'ayra_production',
+      mongooseInstance,
+    });
+
+    await expect(database.connect()).rejects.toThrow('Authentication failed');
+
+    const serialized = JSON.stringify(database.lastConnectDiagnostic);
+    expect(database.lastConnectDiagnostic).toMatchObject({
+      errorType: 'MongoServerError',
+      errorCode: 18,
+      codeName: 'AuthenticationFailed',
+      reason: 'authentication',
+      databaseName: 'ayra_production',
+      serverSelectionTimeoutMS: 1000,
+      connectTimeoutMS: 1000,
+      readyState: 0,
+    });
+    expect(serialized).not.toContain('s3cret');
+    expect(serialized).not.toContain('shop-user');
+    expect(serialized).not.toContain('mongodb');
+  });
+
   it('is healthy only when connected and the ping succeeds', async () => {
     const database = createDatabase({
       ...baseOptions,

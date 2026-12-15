@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
 
+import { describeMongoConnectFailure } from '../utils/mongoConnectDiagnostic.js';
+
 const READY_STATE_CONNECTED = 1;
 const DEFAULT_PING_TIMEOUT_MS = 2000;
 
@@ -33,6 +35,22 @@ export function createDatabase({
   let listenersAttached = false;
   let pendingConnection;
   let generation = 0;
+  let lastConnectDiagnostic = null;
+
+  function diagnosticContext(started) {
+    return {
+      durationMs: started === undefined ? null : Date.now() - started,
+      databaseName: dbName ?? null,
+      serverSelectionTimeoutMS,
+      connectTimeoutMS: serverSelectionTimeoutMS,
+      readyState: connection.readyState,
+    };
+  }
+
+  function recordFailure(error, started) {
+    lastConnectDiagnostic = describeMongoConnectFailure(error, diagnosticContext(started));
+    return error;
+  }
 
   function attachListeners() {
     if (listenersAttached) return;
@@ -46,13 +64,21 @@ export function createDatabase({
     });
     connection.on('reconnected', () => logger.info('MongoDB reconnected'));
     connection.on('error', (error) =>
-      logger.error({ errorType: error.constructor.name }, 'MongoDB error'),
+      logger.error(describeMongoConnectFailure(error, diagnosticContext()), 'MongoDB error'),
     );
   }
 
   return {
     isConfigured: Boolean(uri),
     dbName: dbName ?? null,
+    serverSelectionTimeoutMS,
+    connectTimeoutMS: serverSelectionTimeoutMS,
+    get readyState() {
+      return connection.readyState;
+    },
+    get lastConnectDiagnostic() {
+      return lastConnectDiagnostic;
+    },
     get connectionGeneration() {
       return connection.readyState === READY_STATE_CONNECTED ? generation : null;
     },
@@ -67,14 +93,18 @@ export function createDatabase({
       if (connection.readyState === READY_STATE_CONNECTED) {
         if (dbName && connection.db?.databaseName && connection.db.databaseName !== dbName) {
           await mongooseInstance.disconnect().catch(() => {});
-          throw new Error(
-            `Connected database "${connection.db.databaseName}" does not match configured database "${dbName}"`,
+          throw recordFailure(
+            new Error(
+              `Connected database "${connection.db.databaseName}" does not match configured database "${dbName}"`,
+            ),
+            Date.now(),
           );
         }
         return true;
       }
 
       attachListeners();
+      const started = Date.now();
       pendingConnection = mongooseInstance
         .connect(uri, {
           ...(dbName ? { dbName } : {}),
@@ -96,6 +126,9 @@ export function createDatabase({
             );
           }
           return true;
+        })
+        .catch((error) => {
+          throw recordFailure(error, started);
         })
         .finally(() => {
           pendingConnection = undefined;

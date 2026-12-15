@@ -8,6 +8,7 @@ import { assertAuthenticationIndexes } from '../src/services/auth/indexes.js';
 import { checkCatalogueWriteStorage } from '../src/services/catalogue/writeStorage.js';
 import { checkCommerceStorage } from '../src/services/commerce/storage.js';
 import { createLogger } from '../src/utils/logger.js';
+import { describeMongoConnectFailure } from '../src/utils/mongoConnectDiagnostic.js';
 
 function dispatchExpress(app, req, res) {
   if (typeof res?.once !== 'function') {
@@ -107,7 +108,16 @@ export function createServerlessHandler({ envSource } = {}) {
         try {
           await database.connect();
         } catch (error) {
-          logger.error({ errorType: error.constructor.name }, 'MongoDB connection failed');
+          logger.error(
+            database.lastConnectDiagnostic ??
+              describeMongoConnectFailure(error, {
+                databaseName: database.dbName,
+                serverSelectionTimeoutMS: database.serverSelectionTimeoutMS,
+                connectTimeoutMS: database.connectTimeoutMS,
+                readyState: database.readyState,
+              }),
+            'MongoDB connection failed',
+          );
           return limitedApp;
         }
       }
