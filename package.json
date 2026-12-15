@@ -36,5 +36,8 @@
   "engines": {
     "node": "24.x",
     "npm": ">=11"
+  },
+  "overrides": {
+    "jose": "5.10.0"
   }
 }
