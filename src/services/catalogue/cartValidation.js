@@ -6,6 +6,7 @@ import { Product } from '../../models/Product.js';
 import { ProductVariant } from '../../models/ProductVariant.js';
 import { cartValidationInput } from '../../validation/catalogue.js';
 import { describeVariant, publicProductDisplay, retainedProductDisplay } from './display.js';
+import { DEMONSTRATION_QUANTITY, pricedForDemonstration } from './demonstrationAvailability.js';
 import { catalogueConflict, imageReferences, QUERY_MS } from './shared.js';
 
 const byPublicId = (rows) => new Map(rows.map((row) => [row.publicId, row]));
@@ -27,7 +28,13 @@ function totalsFor(lines) {
 /** Read-only. Results reflect observed catalogue and available stock and never reserve it. */
 export async function validateCartLines(
   input,
-  { session, includeSnapshots = false, displayAccess, mediaOrigins = [] } = {},
+  {
+    session,
+    includeSnapshots = false,
+    displayAccess,
+    mediaOrigins = [],
+    demonstrationAvailability = false,
+  } = {},
 ) {
   const lines = cartValidationInput.parse(input);
   const totals = totalsFor(lines);
@@ -113,17 +120,19 @@ export async function validateCartLines(
     });
 
     if (!matches) return unavailable('removed');
-    if (
-      !publiclyVisible ||
-      !variant.saleEnabled ||
-      !Number.isSafeInteger(variant.pricePaise) ||
-      variant.pricePaise < 0 ||
-      variant.currency !== 'INR'
-    )
-      return unavailable('unavailable');
+    const priced =
+      Number.isSafeInteger(variant.pricePaise) &&
+      variant.pricePaise >= 0 &&
+      variant.currency === 'INR';
+    const commercial = Boolean(publiclyVisible && variant.saleEnabled && priced);
+    const demonstration = Boolean(
+      !commercial && demonstrationAvailability && publiclyVisible && pricedForDemonstration(variant),
+    );
+    if (!commercial && !demonstration) return unavailable('unavailable');
 
-    const availableQuantity = stockMap.get(String(variant._id))?.availableStock ?? 0;
-    if (!Number.isSafeInteger(availableQuantity) || availableQuantity < 0)
+    const recordedStock = stockMap.get(String(variant._id))?.availableStock ?? 0;
+    const availableQuantity = demonstration ? DEMONSTRATION_QUANTITY : recordedStock;
+    if (!demonstration && (!Number.isSafeInteger(availableQuantity) || availableQuantity < 0))
       return unavailable('unavailable');
     const status =
       availableQuantity >= totals.get(line.variantId)
@@ -137,7 +146,7 @@ export async function validateCartLines(
         throw catalogueConflict('The merchandise subtotal exceeds its safe range');
       }
       merchandiseSubtotalPaise += linePaise;
-      if (includeSnapshots) {
+      if (includeSnapshots && !demonstration) {
         const images = imageReferences(product.images, mediaOrigins);
         snapshots.push({
           ...line,
@@ -152,13 +161,22 @@ export async function validateCartLines(
         });
       }
     }
-    return { ...line, status, unitPricePaise: variant.pricePaise, availableQuantity, ...display };
+    return {
+      ...line,
+      status,
+      unitPricePaise: variant.pricePaise,
+      availableQuantity,
+      ...(demonstration ? { demonstration: true } : {}),
+      ...display,
+    };
   });
+  const demonstration = results.some((line) => line.demonstration === true);
   return {
     lines: results,
     currency: 'INR',
     merchandiseSubtotalPaise,
     valid: results.every(({ status }) => status === 'available'),
+    ...(demonstration ? { demonstration: true } : {}),
     ...(includeSnapshots ? { snapshots } : {}),
   };
 }

@@ -274,4 +274,22 @@ describe('transport errors and request log privacy', () => {
     await request(app).get('/api/v1/anything').set('X-Forwarded-For', '192.0.2.3').expect(404);
     await request(app).get('/api/v1/anything').set('X-Forwarded-For', '192.0.2.4').expect(429);
   });
+
+  it('keys the limiter on X-Forwarded-For when TRUST_PROXY hops are set', async () => {
+    const app = buildTestApp({ env: { RATE_LIMIT_MAX: '1', TRUST_PROXY: '1' } });
+    await request(app).get('/api/v1/anything').set('X-Forwarded-For', '203.0.113.10').expect(404);
+    await request(app).get('/api/v1/anything').set('X-Forwarded-For', '203.0.113.11').expect(404);
+    await request(app).get('/api/v1/anything').set('X-Forwarded-For', '203.0.113.10').expect(429);
+  });
+
+  it('does not fail closed when platforms also send the Forwarded header', async () => {
+    const app = buildTestApp({ env: { RATE_LIMIT_MAX: '5', TRUST_PROXY: '1' } });
+    const response = await request(app)
+      .get('/api/v1/anything')
+      .set('X-Forwarded-For', '203.0.113.50')
+      .set('Forwarded', 'for=203.0.113.50;proto=https');
+
+    expect(response.status).toBe(404);
+    expect(response.body.error?.code).not.toBe('SERVICE_UNAVAILABLE');
+  });
 });

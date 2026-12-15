@@ -15,14 +15,19 @@ import {
 
 const { slug } = pathFields;
 
-export function createCatalogueRouter({ mediaOrigins }) {
+export function createCatalogueRouter({ mediaOrigins, demonstrationAvailability = false }) {
+  const catalogueOptions = { demonstrationAvailability };
   const router = Router();
   for (const [path, schema] of [
     ['/products', productListInput],
     ['/search', productSearchInput],
   ]) {
     router.get(path, validateRequest(schema), requireCatalogueDatabase, async (req, res) => {
-      const { data, meta } = await listProducts(res.locals.input.query, mediaOrigins);
+      const { data, meta } = await listProducts(
+        res.locals.input.query,
+        mediaOrigins,
+        catalogueOptions,
+      );
       sendSuccess(req, res, data, { meta });
     });
   }
@@ -32,7 +37,11 @@ export function createCatalogueRouter({ mediaOrigins }) {
     validateRequest(readInput({ slug })),
     requireCatalogueDatabase,
     async (req, res) => {
-      const product = await getProductBySlug(res.locals.input.params.slug, mediaOrigins);
+      const product = await getProductBySlug(
+        res.locals.input.params.slug,
+        mediaOrigins,
+        catalogueOptions,
+      );
       sendSuccess(req, res, { product });
     },
   );

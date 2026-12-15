@@ -44,11 +44,21 @@ const variantAvailability = {
   ],
 };
 
+/** Priced variants that are not sale-enabled. Simulated stock only; real Inventory is untouched. */
+const demonstrationOffer = {
+  $and: [
+    { $ne: ['$$variant.saleEnabled', true] },
+    { $eq: ['$$variant.currency', 'INR'] },
+    { $isNumber: '$$variant.pricePaise' },
+    { $gte: ['$$variant.pricePaise', 0] },
+  ],
+};
+
 // Pipeline-less $lookup stages directly after the initial $match are eligible for the
 // slot-based engine. Measured at 20,000 products, the variant and stock joins fell from
 // roughly 1,000 ms with filtering sub-pipelines to about 120 ms. Filtering, ordering and
 // the variant limit therefore run as array expressions after the join.
-function variantStages(detail) {
+function variantStages(detail, demonstrationAvailability = false) {
   return [
     lookup(ProductVariant, '_id', 'productId', 'variants'),
     // Keep both joins adjacent: a stage between them ends the slot-based engine prefix.
@@ -104,7 +114,10 @@ function variantStages(detail) {
                 : {}),
               finishKey: '$$variant.finishKey',
               pricePaise: '$$variant.pricePaise',
-              available: variantAvailability,
+              available: demonstrationAvailability
+                ? { $or: [variantAvailability, demonstrationOffer] }
+                : variantAvailability,
+              ...(demonstrationAvailability ? { demonstration: demonstrationOffer } : {}),
             },
           },
         },
@@ -203,9 +216,9 @@ function taxonomyStages(inline) {
   ];
 }
 
-function joinedProducts(detail, scope = {}, inline = null) {
+function joinedProducts(detail, scope = {}, inline = null, demonstrationAvailability = false) {
   return [
-    ...variantStages(detail),
+    ...variantStages(detail, demonstrationAvailability),
     ...taxonomyStages(inline),
     ...(Object.keys(scope).length ? [{ $match: scope }] : []),
   ];
@@ -416,7 +429,7 @@ const listingProjection = {
  * Builds the listing pipeline. Pass the result of loadPublicTaxonomy() to resolve taxonomy
  * inline; without it the pipeline keeps the equivalent per-product taxonomy lookups.
  */
-export function cataloguePipeline(query, inline = null) {
+export function cataloguePipeline(query, inline = null, { demonstrationAvailability = false } = {}) {
   const match = { ...active, demonstration: { $ne: true }, ...scopeIds(query, inline) };
   if (query.excludeProductId) match.publicId = { $ne: query.excludeProductId };
   if (query.view === 'new-arrivals') match.newArrival = true;
@@ -440,7 +453,7 @@ export function cataloguePipeline(query, inline = null) {
     sort,
     stages: [
       { $match: match },
-      ...joinedProducts(false, baseFilters(query), inline),
+      ...joinedProducts(false, baseFilters(query), inline, demonstrationAvailability),
       ...searchStages(query.q),
       ...(matchingField === 'matching' ? [{ $set: { matching } }] : []),
       {
@@ -457,6 +470,15 @@ export function cataloguePipeline(query, inline = null) {
                 priceFromPaise: { $min: '$' + matchingField + '.pricePaise' },
                 priceToPaise: { $max: '$' + matchingField + '.pricePaise' },
                 anyAvailable: { $anyElementTrue: ['$' + matchingField + '.available'] },
+                anyDemonstration: {
+                  $anyElementTrue: {
+                    $map: {
+                      input: '$' + matchingField,
+                      as: 'variant',
+                      in: { $eq: ['$$variant.demonstration', true] },
+                    },
+                  },
+                },
                 variantCount: { $size: '$variants' },
               },
             },
@@ -473,7 +495,7 @@ export function cataloguePipeline(query, inline = null) {
 
 const taxonomy = (record) => (record ? { slug: record.slug, name: record.name } : null);
 
-function productCard(row, origins) {
+function productCard(row, origins, { demonstrationAvailability = false } = {}) {
   const media = imageReferences(row.images, origins);
   return {
     id: row.publicId,
@@ -489,12 +511,13 @@ function productCard(row, origins) {
     currency: 'INR',
     availability: row.anyAvailable ? 'in-stock' : 'out-of-stock',
     variantCount: row.variantCount,
+    ...(demonstrationAvailability && row.anyDemonstration ? { fulfilment: 'demonstration' } : {}),
   };
 }
 
-export async function listProducts(query, origins) {
+export async function listProducts(query, origins, options = {}) {
   const started = performance.now();
-  const { stages, sort } = cataloguePipeline(query, await loadPublicTaxonomy());
+  const { stages, sort } = cataloguePipeline(query, await loadPublicTaxonomy(), options);
   // The taxonomy read shares the single request query budget.
   const remaining = Math.max(1, Math.floor(QUERY_MS - (performance.now() - started)));
   const [result] = await Product.aggregate(stages).option({ maxTimeMS: remaining });
@@ -505,13 +528,17 @@ export async function listProducts(query, origins) {
   } = result ?? Object.fromEntries(facetGroups.map((group) => [group, []]));
   const meta = paginationMeta(query, count[0]?.value ?? 0);
   if (sort === 'bestselling' || query.view === 'bestsellers') meta.rankingSource = 'editorial';
-  return { data: { items: items.map((row) => productCard(row, origins)), facets }, meta };
+  return {
+    data: { items: items.map((row) => productCard(row, origins, options)), facets },
+    meta,
+  };
 }
 
-export async function getProductBySlug(slug, origins) {
+export async function getProductBySlug(slug, origins, options = {}) {
+  const demonstrationAvailability = options.demonstrationAvailability === true;
   const [row] = await Product.aggregate([
     { $match: { ...active, slug, demonstration: { $ne: true } } },
-    ...joinedProducts(true),
+    ...joinedProducts(true, {}, null, demonstrationAvailability),
     {
       $project: {
         ...listingProjection,
@@ -547,10 +574,14 @@ export async function getProductBySlug(slug, origins) {
     pricePaise: variant.pricePaise,
     currency: variant.currency,
     availability: variant.available ? 'in-stock' : 'out-of-stock',
+    ...(variant.demonstration ? { fulfilment: 'demonstration' } : {}),
     images: imageReferences(variant.images, origins),
   }));
   return {
     ...card,
+    ...(variants.some((variant) => variant.fulfilment === 'demonstration')
+      ? { fulfilment: 'demonstration' }
+      : {}),
     description: row.description,
     tags: row.tags,
     images: imageReferences(row.images, origins),

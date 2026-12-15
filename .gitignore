@@ -7,3 +7,4 @@ coverage/
 dist/
 .cache/
 .DS_Store
+.vercel

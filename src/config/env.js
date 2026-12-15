@@ -61,6 +61,11 @@ const envSchema = z
         ),
     ),
     AYRA_CLOUDINARY_UPLOADS_ENABLED: booleanFlag,
+    /**
+     * Simulated catalogue availability for client demonstration. Unset is on in production
+     * and off in development and test. Set `false` before commercial launch.
+     */
+    DEMONSTRATION_AVAILABILITY: optional(z.enum(['true', 'false']).optional()),
     ADM03_CUSTOMER_LIFECYCLE_ENABLED: booleanFlag,
     ADM03_CUSTOMER_NOTES_ENABLED: booleanFlag,
     CLOUDINARY_CLOUD_NAME: optional(
@@ -232,7 +237,15 @@ export function loadEnv(source = process.env) {
       serverSelectionTimeoutMS: env.MONGODB_SERVER_SELECTION_TIMEOUT_MS,
       maxPoolSize: env.MONGODB_MAX_POOL_SIZE,
     }),
-    catalogue: Object.freeze({ mediaOrigins: Object.freeze(env.CATALOGUE_MEDIA_ORIGINS) }),
+    catalogue: Object.freeze({
+      mediaOrigins: Object.freeze(env.CATALOGUE_MEDIA_ORIGINS),
+      demonstrationAvailability:
+        env.DEMONSTRATION_AVAILABILITY === 'true'
+          ? true
+          : env.DEMONSTRATION_AVAILABILITY === 'false'
+            ? false
+            : env.NODE_ENV === 'production',
+    }),
     cloudinary: Object.freeze({
       enabled: env.AYRA_CLOUDINARY_UPLOADS_ENABLED,
       cloudName: env.CLOUDINARY_CLOUD_NAME,

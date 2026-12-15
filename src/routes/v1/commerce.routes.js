@@ -259,10 +259,12 @@ export function buildCommerceRoutes({
     policy,
     now: commerceClock,
     mediaOrigins: config.catalogue.mediaOrigins,
+    demonstrationAvailability: config.catalogue.demonstrationAvailability,
   });
   const payments = createPayments({ policy, now: commerceClock });
   const customer = createCustomerCommerce(commerceClock, {
     mediaOrigins: config.catalogue.mediaOrigins,
+    demonstrationAvailability: config.catalogue.demonstrationAvailability,
   });
   const ready = async (_req, _res, next) => {
     if (!(typeof commerceWrites === 'function' ? await commerceWrites() : commerceWrites))

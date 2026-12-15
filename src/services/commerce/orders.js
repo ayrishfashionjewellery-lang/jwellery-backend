@@ -7,6 +7,10 @@ import { CommerceOrder } from '../../models/CommerceOrder.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { digestSecret, newSecret, TOKEN_PATTERN } from '../auth/secrets.js';
 import { validateCartLines } from '../catalogue/cartValidation.js';
+import {
+  assertCommercialPurchase,
+  commercialBlockers,
+} from '../catalogue/demonstrationAvailability.js';
 import { pagedRows } from '../catalogue/shared.js';
 import { catalogueControlCollection } from '../catalogue/writeStorage.js';
 import { commerceLineDetails } from './lineDetails.js';
@@ -145,12 +149,19 @@ const listFields = {
   reconciliationRequired: 1,
 };
 
-export function createOrders({ now = Date.now, policy, mediaOrigins = [] } = {}) {
+export function createOrders({
+  now = Date.now,
+  policy,
+  mediaOrigins = [],
+  demonstrationAvailability = false,
+} = {}) {
+  const cartOptions = { demonstrationAvailability };
   async function checkout(input) {
     return validateCartLines(input.lines, {
       includeSnapshots: true,
       displayAccess: 'public',
       mediaOrigins,
+      ...cartOptions,
     });
   }
 
@@ -171,9 +182,7 @@ export function createOrders({ now = Date.now, policy, mediaOrigins = [] } = {})
         payablePaise: null,
         currency: 'INR',
       },
-      blockers: validation.valid
-        ? ['SHIPPING_POLICY_PENDING', 'TAX_POLICY_PENDING', 'PAYMENT_PROVIDER_UNAVAILABLE']
-        : ['CART_INVALID'],
+      blockers: commercialBlockers(validation),
     };
   }
 
@@ -188,6 +197,7 @@ export function createOrders({ now = Date.now, policy, mediaOrigins = [] } = {})
       const validation = await validateCartLines(input.lines, {
         displayAccess: 'public',
         mediaOrigins,
+        ...cartOptions,
       });
       return { ...validation, lines: commerceLineDetails(validation.lines) };
     },
@@ -195,7 +205,7 @@ export function createOrders({ now = Date.now, policy, mediaOrigins = [] } = {})
     async quote(input, actor) {
       const validation = await checkout(input);
       const rules = activeSandboxPolicy(policy);
-      if (!rules || !validation.valid) return incompleteQuote(validation);
+      if (validation.demonstration || !rules || !validation.valid) return incompleteQuote(validation);
       ensureOption(input);
       const at = now();
       const guestToken = actor?.customerId ? undefined : newSecret();
@@ -266,7 +276,9 @@ export function createOrders({ now = Date.now, policy, mediaOrigins = [] } = {})
           session,
           includeSnapshots: true,
           mediaOrigins,
+          ...cartOptions,
         });
+        assertCommercialPurchase(current);
         const totals = commerceTotals(current.merchandiseSubtotalPaise, rules);
         if (!current.valid || lineFingerprint(current.snapshots, totals) !== quote.fingerprint) {
           throw commerceConflict('The quote changed. Request a new quote');

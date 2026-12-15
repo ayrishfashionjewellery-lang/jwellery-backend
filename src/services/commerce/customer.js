@@ -22,13 +22,14 @@ const lineDto = ({ productId, variantId, quantity }) => ({ productId, variantId,
 const emptyCart = { lines: [], valid: true, merchandiseSubtotalPaise: 0, currency: 'INR' };
 const sortKey = (left, right) => (left < right ? -1 : Number(left > right));
 
-async function bag(state, session, mediaOrigins) {
+async function bag(state, session, mediaOrigins, demonstrationAvailability = false) {
   const lines = state.lines.map(lineDto);
   const validation = lines.length
     ? await validateCartLines(lines, {
         session,
         displayAccess: mediaOrigins ? 'owned' : undefined,
         mediaOrigins,
+        demonstrationAvailability,
       })
     : emptyCart;
   return {
@@ -39,7 +40,12 @@ async function bag(state, session, mediaOrigins) {
   };
 }
 
-async function wishlistProducts(productIds, session, includeDisplay = false) {
+async function wishlistProducts(
+  productIds,
+  session,
+  includeDisplay = false,
+  demonstrationAvailability = false,
+) {
   if (!productIds.length) return new Map();
   const rows = await Product.aggregate([
     { $match: { publicId: { $in: productIds } } },
@@ -82,12 +88,31 @@ async function wishlistProducts(productIds, session, includeDisplay = false) {
           {
             $project: {
               _id: 0,
-              available: {
-                $and: [
-                  { $eq: ['$saleEnabled', true] },
-                  { $gt: [{ $ifNull: [{ $first: '$inventory.availableStock' }, 0] }, 0] },
-                ],
-              },
+              available: demonstrationAvailability
+                ? {
+                    $or: [
+                      {
+                        $and: [
+                          { $eq: ['$saleEnabled', true] },
+                          { $gt: [{ $ifNull: [{ $first: '$inventory.availableStock' }, 0] }, 0] },
+                        ],
+                      },
+                      {
+                        $and: [
+                          { $ne: ['$saleEnabled', true] },
+                          { $eq: ['$currency', 'INR'] },
+                          { $isNumber: '$pricePaise' },
+                          { $gte: ['$pricePaise', 0] },
+                        ],
+                      },
+                    ],
+                  }
+                : {
+                    $and: [
+                      { $eq: ['$saleEnabled', true] },
+                      { $gt: [{ $ifNull: [{ $first: '$inventory.availableStock' }, 0] }, 0] },
+                    ],
+                  },
             },
           },
         ],
@@ -129,11 +154,12 @@ function savedStatus(row) {
   return row.available ? 'available' : 'sold-out';
 }
 
-async function wishlist(state, session, mediaOrigins) {
+async function wishlist(state, session, mediaOrigins, demonstrationAvailability = false) {
   const products = await wishlistProducts(
     state.wishlist.map(({ productId }) => productId),
     session,
     Boolean(mediaOrigins),
+    demonstrationAvailability,
   );
   return {
     items: state.wishlist.map(({ productId, addedAt }) => {
@@ -210,8 +236,8 @@ function requireBoundedQuantity(quantity) {
     throw commerceConflict('The variant exceeds the quantity limit');
 }
 
-async function checkBagLine(line, session) {
-  const current = await validateCartLines([line], { session });
+async function checkBagLine(line, session, demonstrationAvailability = false) {
+  const current = await validateCartLines([line], { session, demonstrationAvailability });
   if (!current.valid) throw commerceConflict('The requested variant or quantity is unavailable');
 }
 
@@ -232,12 +258,14 @@ function canonicalGroups(lines) {
     }));
 }
 
-function mergeBagAction(groups) {
+function mergeBagAction(groups, demonstrationAvailability = false) {
   return async (state, session) => {
     const candidates = groups
       .filter(({ items }) => items.length === 1)
       .map(({ variantId, items: [line] }) => ({ ...line, variantId }));
-    const checks = candidates.length ? await validateCartLines(candidates, { session }) : emptyCart;
+    const checks = candidates.length
+      ? await validateCartLines(candidates, { session, demonstrationAvailability })
+      : emptyCart;
     const byVariant = new Map(checks.lines.map((item) => [item.variantId, item]));
     const existing = new Map(state.lines.map((line) => [line.variantId, line]));
     let changed = false;
@@ -291,14 +319,21 @@ function mergeBagAction(groups) {
   };
 }
 
-export function createCustomerCommerce(now = Date.now, { mediaOrigins = [] } = {}) {
+export function createCustomerCommerce(
+  now = Date.now,
+  { mediaOrigins = [], demonstrationAvailability = false } = {},
+) {
   const mutate = (id, response, action, receipt) => modify(id, { action, response, receipt }, now);
+  const presentBag = (state, session) =>
+    bag(state, session, mediaOrigins, demonstrationAvailability);
+  const presentWishlist = (state, session) =>
+    wishlist(state, session, mediaOrigins, demonstrationAvailability);
   return {
     async getBag(id) {
-      return bag(stateOf(await record(id)), undefined, mediaOrigins);
+      return bag(stateOf(await record(id)), undefined, mediaOrigins, demonstrationAvailability);
     },
     addLine(id, input) {
-      return mutate(id, bag, async (state, session) => {
+      return mutate(id, presentBag, async (state, session) => {
         const existing = state.lines.find((line) => line.variantId === input.variantId);
         if (existing && existing.productId !== input.productId)
           throw commerceConflict('Variant does not belong to the product');
@@ -306,25 +341,29 @@ export function createCustomerCommerce(now = Date.now, { mediaOrigins = [] } = {
           throw commerceConflict('The bag has reached its line limit');
         const quantity = (existing?.quantity ?? 0) + input.quantity;
         requireBoundedQuantity(quantity);
-        await checkBagLine({ ...input, quantity }, session);
+        await checkBagLine({ ...input, quantity }, session, demonstrationAvailability);
         if (existing) existing.quantity = quantity;
         else state.lines.push(input);
         return { changed: true };
       });
     },
     setQuantity(id, variantId, quantity) {
-      return mutate(id, bag, async (state, session) => {
+      return mutate(id, presentBag, async (state, session) => {
         const line = state.lines.find((item) => item.variantId === variantId);
         if (!line) throw ApiError.notFound('Bag line not found');
         if (quantity > line.quantity)
-          await checkBagLine({ productId: line.productId, variantId, quantity }, session);
+          await checkBagLine(
+            { productId: line.productId, variantId, quantity },
+            session,
+            demonstrationAvailability,
+          );
         const changed = line.quantity !== quantity;
         line.quantity = quantity;
         return { changed };
       });
     },
     removeLine(id, variantId) {
-      return mutate(id, bag, (state) => {
+      return mutate(id, presentBag, (state) => {
         const next = variantId ? state.lines.filter((item) => item.variantId !== variantId) : [];
         const changed = next.length !== state.lines.length;
         if (changed) state.lines = next;
@@ -333,7 +372,7 @@ export function createCustomerCommerce(now = Date.now, { mediaOrigins = [] } = {
     },
     mergeBag(id, lines, key) {
       const groups = canonicalGroups(lines);
-      return mutate(id, bag, mergeBagAction(groups), {
+      return mutate(id, presentBag, mergeBagAction(groups, demonstrationAvailability), {
         key,
         operation: 'cart-merge',
         fingerprint: digestSecret(JSON.stringify(groups)),
@@ -341,13 +380,17 @@ export function createCustomerCommerce(now = Date.now, { mediaOrigins = [] } = {
     },
 
     async getWishlist(id) {
-      return wishlist(stateOf(await record(id)), undefined, mediaOrigins);
+      return wishlist(stateOf(await record(id)), undefined, mediaOrigins, demonstrationAvailability);
     },
     setSaved(id, productId, saved) {
-      return mutate(id, wishlist, async (state, session) => {
+      return mutate(id, presentWishlist, async (state, session) => {
         const index = state.wishlist.findIndex((item) => item.productId === productId);
         if (saved && index < 0) {
-          const status = savedStatus((await wishlistProducts([productId], session)).get(productId));
+          const status = savedStatus(
+            (await wishlistProducts([productId], session, false, demonstrationAvailability)).get(
+              productId,
+            ),
+          );
           if (!['available', 'sold-out'].includes(status))
             throw ApiError.notFound('Product not found');
           if (state.wishlist.length >= limits.wishlist)
@@ -366,9 +409,14 @@ export function createCustomerCommerce(now = Date.now, { mediaOrigins = [] } = {
       const productIds = [...new Set(ids)].sort();
       return mutate(
         id,
-        wishlist,
+        presentWishlist,
         async (state, session) => {
-          const catalog = await wishlistProducts(productIds, session);
+          const catalog = await wishlistProducts(
+            productIds,
+            session,
+            false,
+            demonstrationAvailability,
+          );
           const existing = new Set(state.wishlist.map(({ productId }) => productId));
           let changed = false;
           const acknowledgements = productIds.map((productId) => {
