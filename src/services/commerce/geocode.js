@@ -1,3 +1,5 @@
+import mongoose from 'mongoose';
+
 import { ApiError } from '../../utils/ApiError.js';
 
 /**
@@ -5,14 +7,16 @@ import { ApiError } from '../../utils/ApiError.js';
  *
  * Public Photon (photon.komoot.io) may be used for a small amount of search. Public Nominatim
  * forbids autocomplete and bulk traffic (OSM Foundation usage policy: at most one request per
- * second, and the search endpoint must not be used as a suggest service). This module therefore
- * never sends a search to Nominatim. Nominatim is used only for a single reverse lookup when
- * Photon has no result for a pin the customer already chose.
+ * second for the whole application, and the search endpoint must not be used as a suggest
+ * service). This module never sends a search to Nominatim. Nominatim is used only for one
+ * reverse lookup when a pin the customer already chose is missing a city or a PIN, or when
+ * Photon has no result at all.
  *
- * Each server process keeps public calls to one per host per second and 500 per host per UTC day,
- * and caches identical lookups for ten minutes. That cap is per process, not a cluster-wide quota.
+ * A per-process gap does not enforce that application-wide limit on Vercel, where each isolate
+ * has its own memory. Public Nominatim is called only after `geocode_budget` grants a slot in
+ * MongoDB (one request per second, 500 per UTC day, shared by every instance). If that store is
+ * unavailable, Nominatim is skipped. Photon and manual entry still work.
  * Set GEOCODE_SEARCH_URL and GEOCODE_REVERSE_URL to a self-hosted endpoint before real volume.
- * A failed lookup leaves manual address entry available.
  */
 const PHOTON = 'https://photon.komoot.io';
 const NOMINATIM = 'https://nominatim.openstreetmap.org';
@@ -74,6 +78,11 @@ export function matchIndianState(value) {
   );
 }
 
+const ADMIN_AREA = /\b(district|dist\.?|mandal|tehsil|taluk|taluka|tahsil|sub-?division)\b/i;
+const HOUSE_NUMBER = /^(?:\d|[A-Za-z]-?\d)/;
+const PIN_KEYS = ['postcode', 'postalCode', 'postal_code', 'pinCode', 'pin', 'pincode'];
+const MISSING_KEYS = ['house', 'street', 'area', 'city', 'state', 'pinCode'];
+
 function pinOf(value) {
   const digits = String(value ?? '').replace(/\D/g, '');
   return /^[1-9]\d{5}$/.test(digits) ? digits : '';
@@ -83,20 +92,62 @@ function text(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+/** A settlement name. Administrative labels are never treated as a city. */
+export function settlementName(value) {
+  const clean = text(value);
+  if (!clean || ADMIN_AREA.test(clean)) return '';
+  return clean;
+}
+
+function firstText(values, accept = (value) => value) {
+  for (const value of values) {
+    const accepted = accept(text(value));
+    if (accepted) return accepted;
+  }
+  return '';
+}
+
+function houseNumber(...values) {
+  return firstText(values, (value) =>
+    value && value.length <= 32 && HOUSE_NUMBER.test(value) && !ADMIN_AREA.test(value) ? value : '',
+  );
+}
+
+function locality(...values) {
+  return firstText(values, (value) => (value && !ADMIN_AREA.test(value) ? value : ''));
+}
+
+/** postcode, postalCode, pin and the same aliases all become pinCode, or blank. */
+export function pinFrom(record) {
+  if (!record || typeof record !== 'object') return '';
+  for (const key of PIN_KEYS) {
+    const pin = pinOf(record[key]);
+    if (pin) return pin;
+  }
+  return '';
+}
+
+export function needsAddressDetail(suggestion) {
+  return !suggestion?.city || !suggestion?.pinCode;
+}
+
 export function suggestionFromParts(parts, latitude, longitude) {
+  const district = text(parts.district);
   const street = text(parts.street);
-  const area = text(parts.area);
   const landmark = text(parts.landmark);
-  const city = text(parts.city);
+  const city = settlementName(parts.city);
+  const area = locality(parts.area);
   const state = matchIndianState(parts.state);
   const pinCode = pinOf(parts.pinCode);
+  const house = houseNumber(parts.house);
   const formatted = [street || landmark, area, city, state].filter(Boolean).join(', ');
-  return {
-    house: text(parts.house),
+  const suggestion = {
+    house,
     street,
-    area,
-    landmark,
+    area: area === city ? '' : area,
+    landmark: landmark === street || landmark === city ? '' : landmark,
     city,
+    district,
     state,
     pinCode,
     country: 'IN',
@@ -104,6 +155,27 @@ export function suggestionFromParts(parts, latitude, longitude) {
     latitude,
     longitude,
   };
+  suggestion.missing = MISSING_KEYS.filter((key) => !suggestion[key]);
+  return suggestion;
+}
+
+export function mergeSuggestions(primary, extra) {
+  if (!primary) return extra ?? null;
+  if (!extra) return primary;
+  return suggestionFromParts(
+    {
+      house: primary.house || extra.house,
+      street: primary.street || extra.street,
+      area: primary.area || extra.area,
+      landmark: primary.landmark || extra.landmark,
+      city: primary.city || extra.city,
+      district: primary.district || extra.district,
+      state: primary.state || extra.state,
+      pinCode: primary.pinCode || extra.pinCode,
+    },
+    Number.isFinite(primary.latitude) ? primary.latitude : extra.latitude,
+    Number.isFinite(primary.longitude) ? primary.longitude : extra.longitude,
+  );
 }
 
 export function fromPhotonFeature(feature) {
@@ -116,15 +188,18 @@ export function fromPhotonFeature(feature) {
     text(properties.name) && text(properties.name) !== street && properties.osm_key !== 'highway'
       ? text(properties.name)
       : '';
+  const district =
+    text(properties.county) || text(properties.state_district) || text(properties.district);
   return suggestionFromParts(
     {
       house: properties.housenumber,
       street,
-      area: properties.district || properties.suburb || properties.locality,
+      area: locality(properties.suburb, properties.locality, properties.neighbourhood),
       landmark,
-      city: properties.city || properties.town || properties.county,
+      city: firstText([properties.city, properties.town, properties.village], settlementName),
+      district,
       state: properties.state,
-      pinCode: properties.postcode,
+      pinCode: pinFrom(properties),
     },
     latitude,
     longitude,
@@ -136,15 +211,26 @@ export function fromNominatim(entry) {
   const latitude = Number(entry?.lat);
   const longitude = Number(entry?.lon);
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  const district = text(address.county) || text(address.state_district);
   const suggestion = suggestionFromParts(
     {
-      house: address.house_number || address.building,
-      street: address.road || address.pedestrian || address.footway,
-      area: address.suburb || address.neighbourhood || address.city_district,
-      landmark: address.amenity || address.shop,
-      city: address.city || address.town || address.village || address.state_district,
+      house: houseNumber(address.house_number, address.building),
+      street: firstText([address.road, address.pedestrian, address.footway, address.path]),
+      area: locality(
+        address.suburb,
+        address.neighbourhood,
+        address.quarter,
+        address.residential,
+        address.city_district,
+      ),
+      landmark: firstText([address.amenity, address.shop, address.tourism]),
+      city: firstText(
+        [address.city, address.town, address.village, address.municipality],
+        settlementName,
+      ),
+      district,
       state: address.state,
-      pinCode: address.postcode,
+      pinCode: pinFrom(address),
     },
     latitude,
     longitude,
@@ -153,6 +239,66 @@ export function fromNominatim(entry) {
     suggestion.formattedAddress = text(entry.display_name);
   }
   return suggestion;
+}
+
+/**
+ * One public Nominatim reverse for the whole deployment. Returns false when the shared
+ * budget cannot be claimed, including when MongoDB is not connected.
+ */
+export async function claimNominatimSlot(db, now = new Date()) {
+  const today = now.toISOString().slice(0, 10);
+  const cutoff = new Date(now.getTime() - PUBLIC_GAP_MS);
+  const updated = await db.collection('geocode_budget').findOneAndUpdate(
+    { _id: 'nominatim' },
+    [
+      {
+        $set: {
+          eligible: {
+            $and: [
+              { $lte: [{ $ifNull: ['$lastAt', new Date(0)] }, cutoff] },
+              {
+                $or: [
+                  { $ne: [{ $ifNull: ['$day', ''] }, today] },
+                  { $lt: [{ $ifNull: ['$count', 0] }, PUBLIC_DAILY_CAP] },
+                ],
+              },
+            ],
+          },
+        },
+      },
+      {
+        $set: {
+          lastAt: { $cond: ['$eligible', now, { $ifNull: ['$lastAt', now] }] },
+          day: { $cond: ['$eligible', today, { $ifNull: ['$day', today] }] },
+          count: {
+            $cond: [
+              '$eligible',
+              {
+                $cond: [
+                  { $eq: [{ $ifNull: ['$day', ''] }, today] },
+                  { $add: [{ $ifNull: ['$count', 0] }, 1] },
+                  1,
+                ],
+              },
+              { $ifNull: ['$count', 0] },
+            ],
+          },
+        },
+      },
+    ],
+    { upsert: true, returnDocument: 'after' },
+  );
+  const document = updated?.value ?? updated;
+  return document?.eligible === true;
+}
+
+async function sharedNominatimBudget() {
+  try {
+    if (mongoose.connection?.readyState !== 1 || !mongoose.connection.db) return false;
+    return await claimNominatimSlot(mongoose.connection.db);
+  } catch {
+    return false;
+  }
 }
 
 async function readJson(response) {
@@ -188,7 +334,11 @@ function dayKey() {
   return new Date().toISOString().slice(0, 10);
 }
 
-export function createGeocoder({ fetchImpl = fetch, timeoutMs = 6000 } = {}) {
+export function createGeocoder({
+  fetchImpl = fetch,
+  timeoutMs = 6000,
+  nominatimBudget = sharedNominatimBudget,
+} = {}) {
   const searchBase = endpoint('GEOCODE_SEARCH_URL', `${PHOTON}/api/`);
   const reverseBase = endpoint('GEOCODE_REVERSE_URL', `${PHOTON}/reverse`);
   const lastPublicAt = new Map();
@@ -274,27 +424,37 @@ export function createGeocoder({ fetchImpl = fetch, timeoutMs = 6000 } = {}) {
           const photonUrl = new URL(reverseBase);
           photonUrl.searchParams.set('lat', String(latitude));
           photonUrl.searchParams.set('lon', String(longitude));
+          let photonResult = null;
           if (allowPublic(photonUrl)) {
             const photon = await fetchJson(photonUrl, fetchImpl, signal).catch(() => null);
-            const photonResult = fromPhotonFeature(photon?.features?.[0]);
+            photonResult = fromPhotonFeature(photon?.features?.[0]);
+          }
+          if (photonResult && !needsAddressDetail(photonResult)) {
+            remember(key, photonResult);
+            return photonResult;
+          }
+
+          const nominatimAllowed =
+            (await nominatimBudget()) === true &&
+            (() => {
+              const nominatimUrl = new URL(`${NOMINATIM}/reverse`);
+              nominatimUrl.searchParams.set('format', 'jsonv2');
+              nominatimUrl.searchParams.set('lat', String(latitude));
+              nominatimUrl.searchParams.set('lon', String(longitude));
+              nominatimUrl.searchParams.set('addressdetails', '1');
+              return allowPublic(nominatimUrl) ? nominatimUrl : null;
+            })();
+          if (!nominatimAllowed) {
             if (photonResult) {
               remember(key, photonResult);
               return photonResult;
             }
-          }
-
-          const nominatimUrl = new URL(`${NOMINATIM}/reverse`);
-          nominatimUrl.searchParams.set('format', 'jsonv2');
-          nominatimUrl.searchParams.set('lat', String(latitude));
-          nominatimUrl.searchParams.set('lon', String(longitude));
-          nominatimUrl.searchParams.set('addressdetails', '1');
-          if (!allowPublic(nominatimUrl)) {
             throw ApiError.serviceUnavailable('Location lookup is unavailable');
           }
-          const nominatim = await fetchJson(nominatimUrl, fetchImpl, signal);
-          const result = fromNominatim(nominatim);
-          if (result) remember(key, result);
-          return result;
+          const nominatim = await fetchJson(nominatimAllowed, fetchImpl, signal);
+          const merged = mergeSuggestions(photonResult, fromNominatim(nominatim));
+          if (merged) remember(key, merged);
+          return merged;
         });
       } catch (error) {
         if (error?.statusCode === 503 || error?.status === 503) throw error;
