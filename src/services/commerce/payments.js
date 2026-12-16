@@ -68,7 +68,10 @@ async function applyProviderEvent(order, event, at, session, actor) {
   return 'applied';
 }
 
-export function createPayments({ policy, now = Date.now } = {}) {
+export function createPayments({ policy, now = Date.now, onlinePaymentsEnabled = false } = {}) {
+  // Online (non-sandbox) providers stay fail-closed. Sandbox initiate/webhook remain test-only
+  // via requireSandbox; ONLINE_PAYMENTS_ENABLED reserves the commercial switch.
+  void onlinePaymentsEnabled;
   async function recordEvent(adapter, event, operator) {
     const provider = adapter.provider;
     const fingerprint = digestSecret(JSON.stringify(event));

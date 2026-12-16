@@ -68,6 +68,11 @@ const envSchema = z
     DEMONSTRATION_AVAILABILITY: optional(z.enum(['true', 'false']).optional()),
     ADM03_CUSTOMER_LIFECYCLE_ENABLED: booleanFlag,
     ADM03_CUSTOMER_NOTES_ENABLED: booleanFlag,
+    /** Fail-closed commercial pay-later placement. Default false everywhere. */
+    PAY_LATER_ORDERS_ENABLED: booleanFlag,
+    /** Fail-closed online payment initiate/webhooks. Default false; Razorpay not wired. */
+    ONLINE_PAYMENTS_ENABLED: booleanFlag,
+    PAY_LATER_QUOTE_TTL_MS: optional(integer(60_000, 3_600_000).default(900_000)),
     CLOUDINARY_CLOUD_NAME: optional(
       z
         .string()
@@ -269,6 +274,11 @@ export function loadEnv(source = process.env) {
     adm03: Object.freeze({
       customerLifecycleEnabled: env.ADM03_CUSTOMER_LIFECYCLE_ENABLED,
       customerNotesEnabled: env.ADM03_CUSTOMER_NOTES_ENABLED,
+    }),
+    commerce: Object.freeze({
+      payLaterOrdersEnabled: env.PAY_LATER_ORDERS_ENABLED,
+      onlinePaymentsEnabled: env.ONLINE_PAYMENTS_ENABLED,
+      payLaterQuoteTtlMs: env.PAY_LATER_QUOTE_TTL_MS,
     }),
     shutdownTimeoutMs: env.SHUTDOWN_TIMEOUT_MS,
   });

@@ -23,7 +23,9 @@ import { publicIdInput } from '../../validation/catalogue.js';
 import {
   address,
   addressPatch,
+  adminNoteInput,
   adminOrderPaging,
+  cancellationInput,
   checkoutInput,
   geocodePoint,
   geocodeSearch,
@@ -188,6 +190,7 @@ function mountAdmin(router, { authenticate, adminOrigin, ready, orders, payments
     validate({ query: adminOrderPaging }),
     listing((_req, query) => orders.list(query, null, true)),
   );
+  routes.get('/stats', validate(), result('stats', () => orders.stats()));
   routes.post(
     '/reservations/expire',
     trusted,
@@ -211,17 +214,31 @@ function mountAdmin(router, { authenticate, adminOrigin, ready, orders, payments
     validate({ params: { id: uuid }, body: shipmentInput }),
     result('order', (req, { params, body }) => orders.fulfil(params.id, body, actor(req))),
   );
-  for (const [path, handler] of [
-    ['cancellation', orders.cancel],
-    ['refund-request', orders.requestRefund],
-  ]) {
-    routes.post(
-      '/:id/' + path,
-      trusted,
-      validate({ params: { id: uuid } }),
-      result('order', (req, { params }) => handler(params.id, actor(req), { admin: true })),
-    );
-  }
+  routes.post(
+    '/:id/notes',
+    trusted,
+    validate({ params: { id: uuid }, body: adminNoteInput }),
+    result('order', (req, { params, body }) => orders.addNote(params.id, actor(req), body.body)),
+  );
+  routes.post(
+    '/:id/cancellation',
+    trusted,
+    validate({
+      params: { id: uuid },
+      body: z.union([cancellationInput, z.strictObject({})]).optional(),
+    }),
+    result('order', (req, { params, body }) =>
+      orders.cancel(params.id, actor(req), { admin: true, reason: body?.reason }),
+    ),
+  );
+  routes.post(
+    '/:id/refund-request',
+    trusted,
+    validate({ params: { id: uuid } }),
+    result('order', (req, { params }) =>
+      orders.requestRefund(params.id, actor(req), { admin: true }),
+    ),
+  );
   router.use('/admin/orders', routes);
 }
 
@@ -257,11 +274,16 @@ export function buildCommerceRoutes({
   const policy = commerceWrites ? sandboxPolicy(config, commerceSandbox) : null;
   const orders = createOrders({
     policy,
+    config,
     now: commerceClock,
     mediaOrigins: config.catalogue.mediaOrigins,
     demonstrationAvailability: config.catalogue.demonstrationAvailability,
   });
-  const payments = createPayments({ policy, now: commerceClock });
+  const payments = createPayments({
+    policy,
+    now: commerceClock,
+    onlinePaymentsEnabled: config.commerce?.onlinePaymentsEnabled === true,
+  });
   const customer = createCustomerCommerce(commerceClock, {
     mediaOrigins: config.catalogue.mediaOrigins,
     demonstrationAvailability: config.catalogue.demonstrationAvailability,
@@ -364,19 +386,25 @@ export function buildCommerceRoutes({
     ready,
     result('payment', async (req, { params }) => payments.initiate(params.id, customerActor(req))),
   );
-  for (const [path, handler] of [
-    ['cancellation', orders.cancel],
-    ['refund-request', orders.requestRefund],
-  ]) {
-    router.post(
-      '/orders/:id/' + path,
-      session,
-      trusted,
-      validate({ params: { id: uuid } }),
-      requireCatalogueDatabase,
-      ready,
-      result('order', async (req, { params }) => handler(params.id, customerActor(req))),
-    );
-  }
+  router.post(
+    '/orders/:id/cancellation',
+    session,
+    trusted,
+    validate({ params: { id: uuid }, body: cancellationInput }),
+    requireCatalogueDatabase,
+    ready,
+    result('order', async (req, { params, body }) =>
+      orders.cancel(params.id, customerActor(req), { reason: body.reason }),
+    ),
+  );
+  router.post(
+    '/orders/:id/refund-request',
+    session,
+    trusted,
+    validate({ params: { id: uuid } }),
+    requireCatalogueDatabase,
+    ready,
+    result('order', async (req, { params }) => orders.requestRefund(params.id, customerActor(req))),
+  );
   return { router, payments, webhookReady: policy ? ready : (_req, _res, next) => next() };
 }

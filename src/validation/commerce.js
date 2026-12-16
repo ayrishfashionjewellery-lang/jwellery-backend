@@ -159,6 +159,7 @@ export const uuid = z.uuid();
 export const orderInput = z.strictObject({ quoteId: uuid });
 export const shipmentInput = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('prepare') }),
+  z.strictObject({ action: z.literal('pack') }),
   z.strictObject({
     action: z.literal('ship'),
     carrierReference: text(100),
@@ -166,15 +167,34 @@ export const shipmentInput = z.discriminatedUnion('action', [
   }),
   z.strictObject({ action: z.literal('deliver') }),
 ]);
+export const cancellationInput = z.strictObject({
+  reason: text(500),
+});
+export const adminNoteInput = z.strictObject({
+  body: text(2000),
+});
 export const empty = z.strictObject({}).optional();
 export const orderPaging = paginationQuery.strict();
 export const adminOrderPaging = orderPaging.extend({
   id: uuid.optional(),
+  orderNumber: z
+    .string()
+    .trim()
+    .regex(/^AJ-\d{8}-\d{4}$/)
+    .optional(),
+  q: z.string().trim().min(1).max(120).optional(),
+  paymentMethod: z.enum(['pay_later', 'sandbox']).optional(),
   orderState: z.enum(['awaiting_payment', 'confirmed', 'cancelled', 'expired']).optional(),
   paymentState: z.enum(['pending', 'failed', 'paid', 'reconciliation_required']).optional(),
-  fulfilmentState: z.enum(['unfulfilled', 'processing', 'shipped', 'delivered']).optional(),
+  fulfilmentState: z
+    .enum(['unfulfilled', 'processing', 'packed', 'shipped', 'delivered'])
+    .optional(),
   reservationState: z.enum(['held', 'released', 'committed']).optional(),
   reconciliationRequired: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
+  sandbox: z
     .enum(['true', 'false'])
     .transform((value) => value === 'true')
     .optional(),
