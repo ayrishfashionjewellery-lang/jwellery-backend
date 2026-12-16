@@ -38,6 +38,7 @@ const PUBLIC_AUDIT_EVENTS = new Set([
   'fulfilment-packed',
   'fulfilment-shipped',
   'fulfilment-delivered',
+  'fulfilment-corrected',
 ]);
 
 const PUBLIC_ACTIVITY_LABELS = Object.freeze({
@@ -48,6 +49,7 @@ const PUBLIC_ACTIVITY_LABELS = Object.freeze({
   'fulfilment-packed': 'Order packed',
   'fulfilment-shipped': 'Order shipped',
   'fulfilment-delivered': 'Order delivered',
+  'fulfilment-corrected': 'Status corrected',
 });
 
 function iso(value) {

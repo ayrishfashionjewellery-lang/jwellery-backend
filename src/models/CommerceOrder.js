@@ -134,6 +134,8 @@ const schema = new mongoose.Schema(
     shipment: embedded({
       carrierReference: String,
       trackingReference: String,
+      trackingUrl: { type: String, maxlength: 300 },
+      estimatedDeliveryAt: Date,
       preparedAt: Date,
       packedAt: Date,
       shippedAt: Date,

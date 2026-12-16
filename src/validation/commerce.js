@@ -166,6 +166,15 @@ export const shipmentInput = z.discriminatedUnion('action', [
     trackingReference: text(120),
   }),
   z.strictObject({ action: z.literal('deliver') }),
+  z.strictObject({
+    action: z.literal('set'),
+    target: z.enum(['unfulfilled', 'processing', 'packed', 'shipped', 'delivered']),
+    correctionReason: z.string().trim().min(8).max(500).optional(),
+    carrierReference: z.string().trim().min(1).max(100).optional(),
+    trackingReference: z.string().trim().min(1).max(120).optional(),
+    trackingUrl: z.string().trim().url().max(300).optional(),
+    estimatedDeliveryAt: z.string().datetime().optional(),
+  }),
 ]);
 export const cancellationReasonCodes = z.enum([
   'product_unavailable',

@@ -322,6 +322,99 @@ function canCustomerCancel(order) {
   );
 }
 
+const FULFILMENT_RANK = Object.freeze({
+  unfulfilled: 0,
+  processing: 1,
+  packed: 2,
+  shipped: 3,
+  delivered: 4,
+});
+
+/**
+ * Plans an authorized direct fulfilment change.
+ * Forward jumps stamp only the selected stage. Backward moves require a correction reason
+ * and clear later milestone timestamps so skipped or reversed stages are not invented.
+ */
+export function planDirectFulfilment(order, input) {
+  const target = input?.target;
+  const current = order?.fulfilmentState ?? 'unfulfilled';
+  const currentRank = FULFILMENT_RANK[current];
+  const targetRank = FULFILMENT_RANK[target];
+  if (targetRank == null) {
+    throw commerceConflict('Choose a fulfilment stage');
+  }
+  if (currentRank == null) throw commerceConflict('Order fulfilment state is not recognised');
+  if (targetRank === currentRank) return { noop: true };
+
+  const backward = targetRank < currentRank;
+  const correctionReason = String(input.correctionReason ?? '').trim();
+  if (backward && correctionReason.length < 8) {
+    throw commerceConflict('A correction reason is required when moving an order to an earlier stage');
+  }
+
+  let carrierReference;
+  let trackingReference;
+  if (target === 'shipped') {
+    carrierReference = String(input.carrierReference ?? order.shipment?.carrierReference ?? '').trim();
+    trackingReference = String(
+      input.trackingReference ?? order.shipment?.trackingReference ?? '',
+    ).trim();
+    if (!carrierReference || !trackingReference) {
+      throw commerceConflict('Courier and tracking number are required to mark an order shipped');
+    }
+  }
+
+  let trackingUrl = null;
+  if (input.trackingUrl) {
+    const url = String(input.trackingUrl).trim();
+    if (!/^https:\/\/\S+$/i.test(url)) {
+      throw commerceConflict('Tracking link must be an https URL');
+    }
+    trackingUrl = url;
+  }
+
+  let estimatedDeliveryAt = null;
+  if (input.estimatedDeliveryAt) {
+    const date = new Date(input.estimatedDeliveryAt);
+    if (Number.isNaN(date.getTime())) throw commerceConflict('Estimated delivery date is invalid');
+    estimatedDeliveryAt = date;
+  }
+
+  return {
+    noop: false,
+    backward,
+    target,
+    correctionReason: backward ? correctionReason : null,
+    carrierReference,
+    trackingReference,
+    trackingUrl,
+    estimatedDeliveryAt,
+  };
+}
+
+function stampSelectedStage(order, plan, at) {
+  if (!order.shipment) order.shipment = {};
+  const shipment = order.shipment;
+  if (plan.backward) {
+    const rank = FULFILMENT_RANK[plan.target];
+    if (rank < 4) order.set('shipment.deliveredAt', undefined);
+    if (rank < 3) order.set('shipment.shippedAt', undefined);
+    if (rank < 2) order.set('shipment.packedAt', undefined);
+    if (rank < 1) order.set('shipment.preparedAt', undefined);
+  }
+  if (plan.target === 'processing' && !shipment.preparedAt) shipment.preparedAt = at;
+  if (plan.target === 'packed' && !shipment.packedAt) shipment.packedAt = at;
+  if (plan.target === 'shipped') {
+    if (!shipment.shippedAt) shipment.shippedAt = at;
+    shipment.carrierReference = plan.carrierReference;
+    shipment.trackingReference = plan.trackingReference;
+  }
+  if (plan.target === 'delivered' && !shipment.deliveredAt) shipment.deliveredAt = at;
+  if (plan.trackingUrl) shipment.trackingUrl = plan.trackingUrl;
+  if (plan.estimatedDeliveryAt) shipment.estimatedDeliveryAt = plan.estimatedDeliveryAt;
+  order.markModified('shipment');
+}
+
 function canFulfil(order) {
   if (
     order.orderState !== 'confirmed' ||
@@ -970,6 +1063,34 @@ export function createOrders({
       return commerceTransaction(async (session) => {
         const order = await findOrder(id, actor, { admin: true, session });
         if (!canFulfil(order)) throw commerceConflict('Order cannot be fulfilled');
+        if (input.action === 'set') {
+          const plan = planDirectFulfilment(order, input);
+          if (plan.noop) return orderDetail(order, { admin: true });
+          const at = new Date(now());
+          const previousStatus = `fulfilment:${order.fulfilmentState}`;
+          stampSelectedStage(order, plan, at);
+          order.fulfilmentState = plan.target;
+          const customerMessages = {
+            processing: "We're preparing your order with care.",
+            packed: 'Your pieces are packed and ready for dispatch.',
+            shipped: 'Your order is on its way.',
+            delivered: 'Your order has been delivered.',
+          };
+          eventAudit(
+            order,
+            plan.backward ? 'fulfilment-corrected' : `fulfilment-${plan.target}`,
+            actor.auditId,
+            at,
+            plan.correctionReason ?? undefined,
+            {
+              previousStatus,
+              nextStatus: `fulfilment:${plan.target}`,
+              customerMessage: plan.backward ? undefined : customerMessages[plan.target],
+            },
+          );
+          await order.save({ session });
+          return orderDetail(order, { admin: true });
+        }
         const next = {
           prepare: 'processing',
           pack: 'packed',
