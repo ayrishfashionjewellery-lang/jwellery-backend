@@ -227,7 +227,80 @@ const listFields = {
   'contact.fullName': 1,
   'deliveryAddress.city': 1,
   lines: 1,
+  shipment: 1,
+  cancellationReason: 1,
+  cancellationReasonCode: 1,
+  cancelledBy: 1,
+  cancelledAt: 1,
+  'chargeConfirmation.status': 1,
+  'chargeConfirmation.payablePaise': 1,
 };
+
+const optionText = (value) =>
+  typeof value === 'string' && value.trim() && value.length <= 100 ? value.trim() : null;
+
+/** Customer history filters. Always combined with the caller's order scope. */
+export function customerListMatch(scope, query = {}) {
+  const match = { ...scope };
+  if (query.view === 'in_progress') {
+    match.orderState = 'confirmed';
+    match.fulfilmentState = { $in: ['unfulfilled', 'processing', 'packed', 'shipped'] };
+  } else if (query.view === 'delivered') {
+    match.orderState = 'confirmed';
+    match.fulfilmentState = 'delivered';
+  } else if (query.view === 'cancelled') {
+    match.orderState = 'cancelled';
+  }
+  if (query.placedFrom || query.placedTo) {
+    match.placedAt = {};
+    if (query.placedFrom) match.placedAt.$gte = new Date(query.placedFrom);
+    if (query.placedTo) match.placedAt.$lte = new Date(query.placedTo);
+  }
+  const term = typeof query.q === 'string' ? query.q.trim() : '';
+  if (term) {
+    const safe = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    match.$or = [
+      { orderNumber: { $regex: safe, $options: 'i' } },
+      { 'lines.productName': { $regex: safe, $options: 'i' } },
+    ];
+  }
+  return match;
+}
+
+function customerLine(line) {
+  const row = line?.toObject?.() ?? line ?? {};
+  const options = row.options && typeof row.options === 'object' ? row.options : {};
+  const image =
+    row.image && typeof row.image.url === 'string' && row.image.url
+      ? { url: row.image.url, alt: typeof row.image.alt === 'string' ? row.image.alt : null }
+      : null;
+  return {
+    productName: row.productName ?? null,
+    slug: typeof row.slug === 'string' ? row.slug : null,
+    quantity: row.quantity,
+    unitPricePaise: row.unitPricePaise,
+    lineSubtotalPaise: row.lineSubtotalPaise,
+    finish: optionText(options.finish) ?? optionText(row.finish),
+    size: optionText(options.size) ?? optionText(row.size),
+    image,
+  };
+}
+
+/** Customer order card. Omits admin notes, audit, and charge-confirmation notes. */
+export function toCustomerListItem(order) {
+  const chargesConfirmed = order.chargeConfirmation?.status === 'confirmed';
+  return {
+    ...summary(order),
+    lines: (Array.isArray(order.lines) ? order.lines : []).map(customerLine),
+    tracking: buildOrderTracking(order),
+    cancellationReason: order.cancellationReason ?? null,
+    cancelledBy: order.cancelledBy ?? null,
+    cancelledAt: order.cancelledAt ?? null,
+    chargesDetermined: chargesConfirmed,
+    determinedPayablePaise: chargesConfirmed ? (order.chargeConfirmation.payablePaise ?? null) : null,
+    canCancel: order.reservation ? canCustomerCancel(order) : false,
+  };
+}
 
 function isPayLater(order) {
   return order.paymentMethod === 'pay_later' && order.sandbox === false;
@@ -501,7 +574,8 @@ export function createOrders({
     },
 
     async list(query, actor, admin = false) {
-      const match = admin ? {} : orderScope(actor);
+      const scope = admin ? null : orderScope(actor);
+      const match = admin ? {} : customerListMatch(scope, query);
       if (admin) {
         for (const field of [
           'orderState',
@@ -532,28 +606,31 @@ export function createOrders({
           ];
         }
       }
-      const sortDir = query.sortDir === 'asc' ? 1 : -1;
-      const { rows, meta } = await pagedRows(
-        CommerceOrder,
-        [{ $match: match }, { $sort: { placedAt: sortDir, publicId: 1 } }, { $project: listFields }],
-        null,
-        query,
-      );
+      const sortDir = admin && query.sortDir === 'asc' ? 1 : -1;
+      const [{ rows, meta }, accountTotal] = await Promise.all([
+        pagedRows(
+          CommerceOrder,
+          [{ $match: match }, { $sort: { placedAt: sortDir, publicId: 1 } }, { $project: listFields }],
+          null,
+          query,
+        ),
+        admin ? Promise.resolve(null) : CommerceOrder.countDocuments(scope),
+      ]);
       return {
-        meta,
+        meta: admin ? meta : { ...meta, accountTotal },
         data: {
-          items: rows.map((order) => ({
-            ...summary(order),
-            ...listPreview(order),
-            ...(admin
+          items: rows.map((order) =>
+            admin
               ? {
+                  ...summary(order),
+                  ...listPreview(order),
                   reconciliationRequired: order.reconciliationRequired,
                   reservationState: order.reservation?.state,
                   customerName: order.contact?.fullName ?? null,
                   deliveryCity: order.deliveryAddress?.city ?? null,
                 }
-              : {}),
-          })),
+              : toCustomerListItem(order),
+          ),
         },
       };
     },

@@ -37,7 +37,7 @@ import {
   mergeBagInput,
   mergeWishlistInput,
   orderInput,
-  orderPaging,
+  customerOrderPaging,
   quantityInput,
   requestInput,
   shipmentInput,
@@ -162,7 +162,7 @@ function mountCustomer(router, { authenticate, trusted, ready, customer, orders 
 
   routes.get(
     '/orders',
-    validate({ query: orderPaging }),
+    validate({ query: customerOrderPaging }),
     listing((req, query) => orders.list(query, actor(req))),
   );
   routes.get(

@@ -217,6 +217,13 @@ export const recordManualPaymentInput = z.strictObject({
 });
 export const empty = z.strictObject({}).optional();
 export const orderPaging = paginationQuery.strict();
+/** Customer order history. Search stays inside the caller's own orders. */
+export const customerOrderPaging = orderPaging.extend({
+  q: z.string().trim().min(1).max(120).optional(),
+  view: z.enum(['all', 'in_progress', 'delivered', 'cancelled']).optional(),
+  placedFrom: z.string().datetime().optional(),
+  placedTo: z.string().datetime().optional(),
+});
 export const adminOrderPaging = orderPaging.extend({
   id: uuid.optional(),
   orderNumber: z
