@@ -9,9 +9,14 @@ const changes = {
   restore: (quantity) => ({ availableStock: quantity }),
 };
 
+function trackedLines(lines) {
+  // confirm_on_order lines never debit or restore Inventory — availability is confirmed by ops.
+  return lines.filter((line) => line.confirmOnOrder !== true);
+}
+
 async function moveInventory(lines, action, at, session) {
   // Consistent ordering reduces contention when transactions overlap on several variants.
-  const ordered = [...lines].sort((left, right) =>
+  const ordered = [...trackedLines(lines)].sort((left, right) =>
     left.variantId < right.variantId ? -1 : Number(left.variantId > right.variantId),
   );
   for (const { quantity, variantRef } of ordered) {

@@ -48,6 +48,17 @@ const productVariantSchema = new Schema(
     pricePaise: { ...nonNegativeInteger(), required: true },
     currency: { type: String, enum: ['INR'], default: 'INR', required: true },
     saleEnabled: { type: Boolean, default: false, required: true },
+    /**
+     * tracked — requires Inventory.availableStock > 0 and reserves on place.
+     * confirm_on_order — commercially saleable without pre-allocated stock; admin confirms
+     * availability after the pay-later order is placed. Never invents inventory counts.
+     */
+    stockPolicy: {
+      type: String,
+      enum: ['tracked', 'confirm_on_order'],
+      default: 'tracked',
+      required: true,
+    },
     images,
     status: catalogueStatus,
   },

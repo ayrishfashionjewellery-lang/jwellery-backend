@@ -7,6 +7,10 @@ import { ProductVariant } from '../../models/ProductVariant.js';
 import { cartValidationInput } from '../../validation/catalogue.js';
 import { describeVariant, publicProductDisplay, retainedProductDisplay } from './display.js';
 import { DEMONSTRATION_QUANTITY, pricedForDemonstration } from './demonstrationAvailability.js';
+import {
+  CONFIRM_ON_ORDER_MAX_QUANTITY,
+  confirmOnOrderAvailable,
+} from './stockPolicy.js';
 import { catalogueConflict, imageReferences, QUERY_MS } from './shared.js';
 
 const byPublicId = (rows) => new Map(rows.map((row) => [row.publicId, row]));
@@ -55,7 +59,7 @@ export async function validateCartLines(
     lookup(
       ProductVariant,
       { publicId: mongoose.trusted({ $in: [...totals.keys()] }) },
-      'publicId productId status saleEnabled pricePaise currency' +
+      'publicId productId status saleEnabled stockPolicy pricePaise currency' +
         (includeSnapshots ? ' sku' : '') +
         (includeSnapshots || displayAccess ? ' options' : ''),
     ),
@@ -125,6 +129,7 @@ export async function validateCartLines(
       variant.pricePaise >= 0 &&
       variant.currency === 'INR';
     const commercial = Boolean(publiclyVisible && variant.saleEnabled && priced);
+    const confirmOnOrder = Boolean(commercial && confirmOnOrderAvailable(variant));
     const demonstration = Boolean(
       !commercial &&
       demonstrationAvailability &&
@@ -134,8 +139,16 @@ export async function validateCartLines(
     if (!commercial && !demonstration) return unavailable('unavailable');
 
     const recordedStock = stockMap.get(String(variant._id))?.availableStock ?? 0;
-    const availableQuantity = demonstration ? DEMONSTRATION_QUANTITY : recordedStock;
-    if (!demonstration && (!Number.isSafeInteger(availableQuantity) || availableQuantity < 0))
+    const availableQuantity = demonstration
+      ? DEMONSTRATION_QUANTITY
+      : confirmOnOrder
+        ? CONFIRM_ON_ORDER_MAX_QUANTITY
+        : recordedStock;
+    if (
+      !demonstration &&
+      !confirmOnOrder &&
+      (!Number.isSafeInteger(availableQuantity) || availableQuantity < 0)
+    )
       return unavailable('unavailable');
     const status =
       availableQuantity >= totals.get(line.variantId)
@@ -161,6 +174,7 @@ export async function validateCartLines(
           image: images.find(({ role }) => role === 'primary') ?? images[0],
           unitPricePaise: variant.pricePaise,
           lineSubtotalPaise: linePaise,
+          ...(confirmOnOrder ? { confirmOnOrder: true } : {}),
         });
       }
     }
@@ -170,6 +184,7 @@ export async function validateCartLines(
       unitPricePaise: variant.pricePaise,
       availableQuantity,
       ...(demonstration ? { demonstration: true } : {}),
+      ...(confirmOnOrder ? { confirmOnOrder: true } : {}),
       ...display,
     };
   });
