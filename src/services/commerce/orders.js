@@ -163,6 +163,9 @@ const listFields = {
   sandbox: 1,
   'reservation.state': 1,
   reconciliationRequired: 1,
+  'contact.fullName': 1,
+  'deliveryAddress.city': 1,
+  lines: 1,
 };
 
 function isPayLater(order) {
@@ -470,6 +473,11 @@ export function createOrders({
               ? {
                   reconciliationRequired: order.reconciliationRequired,
                   reservationState: order.reservation?.state,
+                  customerName: order.contact?.fullName ?? null,
+                  deliveryCity: order.deliveryAddress?.city ?? null,
+                  pieceCount: Array.isArray(order.lines)
+                    ? order.lines.reduce((sum, line) => sum + (line.quantity || 0), 0)
+                    : null,
                 }
               : {}),
           })),
@@ -507,21 +515,36 @@ export function createOrders({
               },
               { $count: 'count' },
             ],
+            // Only paid collections count as revenue — unpaid pay-later orders stay out.
+            collectedRevenue: [
+              { $match: { paymentState: 'paid', amountPaidPaise: { $gt: 0 } } },
+              { $group: { _id: null, totalPaise: { $sum: '$amountPaidPaise' } } },
+            ],
           },
         },
       ]);
       const mapCounts = (rows = []) =>
         Object.fromEntries(rows.filter((row) => row._id).map((row) => [row._id, row.count]));
+      const orderState = mapCounts(totals?.byOrderState);
+      const fulfilmentState = mapCounts(totals?.byFulfilmentState);
       return {
-        orderState: mapCounts(totals?.byOrderState),
+        orderState,
         paymentState: mapCounts(totals?.byPaymentState),
-        fulfilmentState: mapCounts(totals?.byFulfilmentState),
+        fulfilmentState,
+        totalOrders: Object.values(orderState).reduce((sum, n) => sum + n, 0),
+        confirmedOrders: orderState.confirmed ?? 0,
+        processingOrders: fulfilmentState.processing ?? 0,
+        packedOrders: fulfilmentState.packed ?? 0,
+        shippedOrders: fulfilmentState.shipped ?? 0,
+        deliveredOrders: fulfilmentState.delivered ?? 0,
+        cancelledOrders: orderState.cancelled ?? 0,
         payLaterPaymentPending: totals?.payLaterPending?.[0]?.count ?? 0,
         confirmedUnfulfilled: totals?.confirmedUnfulfilled?.[0]?.count ?? 0,
-        // Server-reported flags so the admin notice never contradicts the live configuration.
+        collectedRevenuePaise: totals?.collectedRevenue?.[0]?.totalPaise ?? 0,
+        // Online capture is not wired yet — never advertise it from the env flag alone.
         capabilities: {
           payLaterOrders: Boolean(payLater()),
-          onlinePayments: config?.commerce?.onlinePaymentsEnabled === true,
+          onlinePayments: false,
         },
       };
     },
