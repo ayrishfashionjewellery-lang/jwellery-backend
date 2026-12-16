@@ -21,7 +21,7 @@ const state = (values, initial) => ({
 const schema = new mongoose.Schema(
   {
     publicId: { ...opaque, unique: true, immutable: true },
-    orderNumber: { type: String, maxlength: 32, sparse: true, unique: true, immutable: true },
+    orderNumber: { type: String, maxlength: 32, immutable: true },
     quoteId: { ...opaque, unique: true, immutable: true },
     customerId: { ...ownerRef, immutable: true },
     guestDigest: { type: String, select: false, immutable: true },
@@ -108,7 +108,10 @@ const schema = new mongoose.Schema(
 schema.index({ ownerKey: 1, requestKey: 1 }, { unique: true });
 schema.index({ customerId: 1, placedAt: -1, publicId: 1 });
 schema.index({ placedAt: -1, publicId: 1 });
-schema.index({ orderNumber: 1 }, { unique: true, sparse: true });
+schema.index(
+  { orderNumber: 1 },
+  { unique: true, partialFilterExpression: { orderNumber: { $type: 'string' } } },
+);
 schema.index({ orderState: 1, placedAt: -1 });
 schema.index({ paymentState: 1, placedAt: -1 });
 schema.index({ fulfilmentState: 1, placedAt: -1 });
