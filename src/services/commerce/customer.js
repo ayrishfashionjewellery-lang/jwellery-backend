@@ -22,8 +22,13 @@ const lineDto = ({ productId, variantId, quantity }) => ({ productId, variantId,
 const emptyCart = { lines: [], valid: true, merchandiseSubtotalPaise: 0, currency: 'INR' };
 const sortKey = (left, right) => (left < right ? -1 : Number(left > right));
 
-async function bag(state, session, mediaOrigins, demonstrationAvailability = false) {
-  const lines = state.lines.map(lineDto);
+async function presentLines(
+  lines,
+  revision,
+  session,
+  mediaOrigins,
+  demonstrationAvailability = false,
+) {
   const validation = lines.length
     ? await validateCartLines(lines, {
         session,
@@ -35,9 +40,19 @@ async function bag(state, session, mediaOrigins, demonstrationAvailability = fal
   return {
     ...validation,
     lines: commerceLineDetails(validation.lines),
-    revision: state.revision,
+    revision,
     limits: { lineQuantity: limits.lineQuantity, lineCount: limits.lines },
   };
+}
+
+async function bag(state, session, mediaOrigins, demonstrationAvailability = false) {
+  return presentLines(
+    state.lines.map(lineDto),
+    state.revision,
+    session,
+    mediaOrigins,
+    demonstrationAvailability,
+  );
 }
 
 async function wishlistProducts(
@@ -217,7 +232,10 @@ async function modify(customerId, { action, response, receipt }, now) {
       state.revision += 1;
       await state.save({ session });
     }
-    const result = await response(state, session);
+    // Actions may return a pre-validated bag (one catalogue pass instead of check + present).
+    const result = change.result
+      ? { ...change.result, revision: state.revision }
+      : await response(state, session);
     if (receipt) {
       result.acknowledgements = change.acknowledgements;
       await new CommerceReceipt({
@@ -234,11 +252,6 @@ async function modify(customerId, { action, response, receipt }, now) {
 function requireBoundedQuantity(quantity) {
   if (quantity > limits.lineQuantity)
     throw commerceConflict('The variant exceeds the quantity limit');
-}
-
-async function checkBagLine(line, session, demonstrationAvailability = false) {
-  const current = await validateCartLines([line], { session, demonstrationAvailability });
-  if (!current.valid) throw commerceConflict('The requested variant or quantity is unavailable');
 }
 
 function canonicalGroups(lines) {
@@ -341,25 +354,52 @@ export function createCustomerCommerce(
           throw commerceConflict('The bag has reached its line limit');
         const quantity = (existing?.quantity ?? 0) + input.quantity;
         requireBoundedQuantity(quantity);
-        await checkBagLine({ ...input, quantity }, session, demonstrationAvailability);
+        const projected = state.lines.map(lineDto);
+        if (existing) {
+          projected.find((line) => line.variantId === input.variantId).quantity = quantity;
+        } else {
+          projected.push({ productId: input.productId, variantId: input.variantId, quantity });
+        }
+        const result = await presentLines(
+          projected,
+          state.revision,
+          session,
+          mediaOrigins,
+          demonstrationAvailability,
+        );
+        const checked = result.lines.find((line) => line.variantId === input.variantId);
+        if (!checked || checked.status !== 'available')
+          throw commerceConflict('The requested variant or quantity is unavailable');
         if (existing) existing.quantity = quantity;
         else state.lines.push(input);
-        return { changed: true };
+        return { changed: true, result };
       });
     },
     setQuantity(id, variantId, quantity) {
       return mutate(id, presentBag, async (state, session) => {
         const line = state.lines.find((item) => item.variantId === variantId);
         if (!line) throw ApiError.notFound('Bag line not found');
-        if (quantity > line.quantity)
-          await checkBagLine(
-            { productId: line.productId, variantId, quantity },
+        const changed = line.quantity !== quantity;
+        if (!changed) return { changed: false };
+        if (quantity > line.quantity) {
+          const projected = state.lines.map((item) =>
+            item.variantId === variantId ? { ...lineDto(item), quantity } : lineDto(item),
+          );
+          const result = await presentLines(
+            projected,
+            state.revision,
             session,
+            mediaOrigins,
             demonstrationAvailability,
           );
-        const changed = line.quantity !== quantity;
+          const checked = result.lines.find((item) => item.variantId === variantId);
+          if (!checked || checked.status !== 'available')
+            throw commerceConflict('The requested variant or quantity is unavailable');
+          line.quantity = quantity;
+          return { changed: true, result };
+        }
         line.quantity = quantity;
-        return { changed };
+        return { changed: true };
       });
     },
     removeLine(id, variantId) {
