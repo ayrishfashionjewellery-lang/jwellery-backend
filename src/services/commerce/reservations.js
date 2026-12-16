@@ -5,6 +5,8 @@ const changes = {
   reserve: (quantity) => ({ availableStock: -quantity, reservedStock: quantity }),
   release: (quantity) => ({ availableStock: quantity, reservedStock: -quantity }),
   commit: (quantity) => ({ reservedStock: -quantity }),
+  /** Undo a commit when a confirmed unpaid (pay-later) order is cancelled. */
+  restore: (quantity) => ({ availableStock: quantity }),
 };
 
 async function moveInventory(lines, action, at, session) {
@@ -13,10 +15,18 @@ async function moveInventory(lines, action, at, session) {
     left.variantId < right.variantId ? -1 : Number(left.variantId > right.variantId),
   );
   for (const { quantity, variantRef } of ordered) {
-    const debit = action === 'reserve' ? 'availableStock' : 'reservedStock';
-    const filter = { variantId: variantRef, [debit]: { $gte: quantity } };
-    if (action === 'reserve') filter.reservedStock = { $lte: Number.MAX_SAFE_INTEGER - quantity };
-    if (action === 'release') filter.availableStock = { $lte: Number.MAX_SAFE_INTEGER - quantity };
+    let filter;
+    if (action === 'restore') {
+      filter = {
+        variantId: variantRef,
+        availableStock: { $lte: Number.MAX_SAFE_INTEGER - quantity },
+      };
+    } else {
+      const debit = action === 'reserve' ? 'availableStock' : 'reservedStock';
+      filter = { variantId: variantRef, [debit]: { $gte: quantity } };
+      if (action === 'reserve') filter.reservedStock = { $lte: Number.MAX_SAFE_INTEGER - quantity };
+      if (action === 'release') filter.availableStock = { $lte: Number.MAX_SAFE_INTEGER - quantity };
+    }
     const result = await Inventory.collection.updateOne(
       filter,
       {
@@ -40,6 +50,13 @@ export function reserveInventory(lines, at, session) {
 }
 
 export async function settleReservation(order, action, at, session) {
+  if (action === 'restore') {
+    if (order.reservation.state !== 'committed') return false;
+    await moveInventory(order.lines, 'restore', at, session);
+    order.reservation.state = 'released';
+    order.reservation.changedAt = at;
+    return true;
+  }
   if (order.reservation.state !== 'held') return false;
   if (action === 'commit' && order.reservation.expiresAt <= at) {
     throw commerceConflict('The stock reservation has expired');

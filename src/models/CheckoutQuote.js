@@ -23,7 +23,11 @@ const schema = new mongoose.Schema(
     fingerprint: { type: String, required: true },
     expiresAt: { type: Date, required: true },
     consumedAt: Date,
-    sandbox: { type: Boolean, enum: [true], required: true },
+    /** true = sandbox ledger; false = commercial pay-later. */
+    sandbox: { type: Boolean, required: true },
+    paymentMethod: { type: String, enum: ['pay_later', 'sandbox'] },
+    shippingConfirmation: { type: String, enum: ['confirmed', 'pending_team'] },
+    taxConfirmation: { type: String, enum: ['confirmed', 'pending_team'] },
   },
   storageOptions,
 );

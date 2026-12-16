@@ -17,10 +17,14 @@ export function pricedForDemonstration(variant) {
 }
 
 /** Checkout review blockers. Demonstration carts never become payable. */
-export function commercialBlockers(validation) {
+export function commercialBlockers(validation, { payLaterEnabled = false } = {}) {
   if (!validation?.valid) return ['CART_INVALID'];
   if (validation.demonstration) {
     return ['COMMERCIAL_PURCHASING_DISABLED', 'PAYMENT_PROVIDER_UNAVAILABLE'];
+  }
+  if (payLaterEnabled) {
+    // Shipping/tax remain team-confirmed; pay-later does not require an online provider.
+    return [];
   }
   return ['SHIPPING_POLICY_PENDING', 'TAX_POLICY_PENDING', 'PAYMENT_PROVIDER_UNAVAILABLE'];
 }
