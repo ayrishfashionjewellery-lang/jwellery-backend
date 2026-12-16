@@ -112,13 +112,49 @@ const summary = (order) => ({
   sandbox: order.sandbox,
 });
 
+function chargeConfirmationDto(order) {
+  const confirmed = order.chargeConfirmation?.status === 'confirmed';
+  const payablePaise = confirmed
+    ? order.chargeConfirmation.payablePaise
+    : (order.totals?.payablePaise ?? 0);
+  const amountPaidPaise = order.amountPaidPaise ?? 0;
+  return {
+    status: order.chargeConfirmation?.status ?? 'pending',
+    shippingPaise: order.chargeConfirmation?.shippingPaise ?? null,
+    taxPaise: order.chargeConfirmation?.taxPaise ?? null,
+    payablePaise: confirmed ? order.chargeConfirmation.payablePaise : null,
+    note: order.chargeConfirmation?.note ?? null,
+    confirmedAt: order.chargeConfirmation?.confirmedAt ?? null,
+    confirmedBy: order.chargeConfirmation?.confirmedBy ?? null,
+    amountPaidPaise,
+    outstandingPaise: confirmed ? Math.max(0, payablePaise - amountPaidPaise) : null,
+    chargesDetermined: confirmed,
+  };
+}
+
+function paymentLedgerDto(entries = []) {
+  return entries.map((entry) => ({
+    id: entry.id,
+    amountPaise: entry.amountPaise,
+    method: entry.method,
+    reference: entry.reference ?? null,
+    receivedAt: entry.receivedAt,
+    recordedAt: entry.recordedAt,
+    recordedBy: entry.recordedBy,
+    note: entry.note ?? null,
+    source: entry.source ?? 'manual_external',
+  }));
+}
+
 export function orderDetail(order, { guest = false, admin = false } = {}) {
+  const charges = chargeConfirmationDto(order);
   const data = {
     ...summary(order),
     lines: order.lines.map(withoutRef),
     shipment: order.shipment ?? null,
     shippingConfirmation: order.shippingConfirmation ?? null,
     taxConfirmation: order.taxConfirmation ?? null,
+    chargeConfirmation: charges,
     cancellationReason: order.cancellationReason ?? null,
     cancelledBy: order.cancelledBy ?? null,
     cancelledAt: order.cancelledAt ?? null,
@@ -135,6 +171,7 @@ export function orderDetail(order, { guest = false, admin = false } = {}) {
     data.reconciliationReason = order.reconciliationReason ?? null;
     data.audit = order.audit;
     data.adminNotes = order.adminNotes ?? [];
+    data.paymentLedger = paymentLedgerDto(order.paymentLedger ?? []);
   }
   return data;
 }
@@ -395,6 +432,13 @@ export function createOrders({
           amountPaidPaise: 0,
           shippingConfirmation: quote.shippingConfirmation ?? (sandbox ? 'confirmed' : 'pending_team'),
           taxConfirmation: quote.taxConfirmation ?? (sandbox ? 'confirmed' : 'pending_team'),
+          chargeConfirmation: {
+            status: 'pending',
+            shippingPaise: 0,
+            taxPaise: 0,
+            payablePaise: totals.payablePaise,
+          },
+          paymentLedger: [],
           placedAt: at,
           lines: current.snapshots,
           contact: quote.contact.toObject(),
@@ -633,6 +677,127 @@ export function createOrders({
           { body, actor: actor.auditId, at },
         ];
         eventAudit(order, 'admin-note', actor.auditId, at);
+        await order.save({ session });
+        return orderDetail(order, { admin: true });
+      });
+    },
+
+    /**
+     * Confirms shipping/tax so the final payable amount is determined before collection.
+     * Does not mark the order paid and does not create ledger entries.
+     */
+    async confirmCharges(id, actor, input) {
+      if (!payLater()) {
+        throw commerceUnavailable('Commercial order and payment policies are unavailable');
+      }
+      return commerceTransaction(async (session) => {
+        const order = await findOrder(id, actor, { admin: true, session });
+        if (!isPayLater(order) || order.orderState !== 'confirmed') {
+          throw commerceConflict('Charges can only be confirmed on confirmed pay-later orders');
+        }
+        if (order.chargeConfirmation?.status === 'confirmed' && (order.amountPaidPaise ?? 0) > 0) {
+          throw commerceConflict('Charges cannot change after payments have been recorded');
+        }
+        const shippingPaise = Number(input.shippingPaise);
+        const taxPaise = Number(input.taxPaise);
+        if (!Number.isSafeInteger(shippingPaise) || shippingPaise < 0) {
+          throw commerceConflict('shippingPaise must be a non-negative integer');
+        }
+        if (!Number.isSafeInteger(taxPaise) || taxPaise < 0) {
+          throw commerceConflict('taxPaise must be a non-negative integer');
+        }
+        const merchandise = order.totals.merchandiseSubtotalPaise;
+        const discount = order.totals.discountPaise ?? 0;
+        const payablePaise = merchandise + shippingPaise + taxPaise - discount;
+        if (!Number.isSafeInteger(payablePaise) || payablePaise < 0) {
+          throw commerceConflict('Confirmed payable amount is invalid');
+        }
+        if ((order.amountPaidPaise ?? 0) > payablePaise) {
+          throw commerceConflict('Confirmed payable amount is below already collected payments');
+        }
+        const at = new Date(now());
+        order.chargeConfirmation = {
+          status: 'confirmed',
+          shippingPaise,
+          taxPaise,
+          payablePaise,
+          note: input.note ? String(input.note).trim().slice(0, 500) : undefined,
+          confirmedAt: at,
+          confirmedBy: actor.auditId,
+        };
+        order.shippingConfirmation = 'confirmed';
+        order.taxConfirmation = 'confirmed';
+        eventAudit(order, 'charges-confirmed', actor.auditId, at, `payable=${payablePaise}`);
+        await order.save({ session });
+        return orderDetail(order, { admin: true });
+      });
+    },
+
+    /**
+     * Records an administrator-declared external payment (cash / bank / external UPI).
+     * Not provider-verified. Idempotent via requestKey. Marks paid only when balance is cleared.
+     */
+    async recordManualPayment(id, actor, input) {
+      if (!payLater()) {
+        throw commerceUnavailable('Commercial order and payment policies are unavailable');
+      }
+      return commerceTransaction(async (session) => {
+        const order = await findOrder(id, actor, { admin: true, session });
+        if (!isPayLater(order) || order.orderState !== 'confirmed') {
+          throw commerceConflict('Manual payments apply only to confirmed pay-later orders');
+        }
+        if (order.chargeConfirmation?.status !== 'confirmed') {
+          throw commerceConflict('Confirm final charges before recording payment');
+        }
+        if (order.paymentState === 'paid') {
+          throw commerceConflict('Order is already fully paid');
+        }
+        const amountPaise = Number(input.amountPaise);
+        if (!Number.isSafeInteger(amountPaise) || amountPaise < 1) {
+          throw commerceConflict('amountPaise must be a positive integer');
+        }
+        const requestKey = String(input.requestKey || '').trim();
+        if (!/^[A-Za-z0-9._:-]{8,128}$/.test(requestKey)) {
+          throw commerceConflict('Supply an idempotency requestKey of 8–128 permitted characters');
+        }
+        const existing = (order.paymentLedger ?? []).find((entry) => entry.requestKey === requestKey);
+        if (existing) {
+          if (existing.amountPaise !== amountPaise || existing.method !== input.method) {
+            throw commerceConflict('Idempotency key was already used with a different payment payload');
+          }
+          return orderDetail(order, { admin: true });
+        }
+        const payable = order.chargeConfirmation.payablePaise;
+        const paid = order.amountPaidPaise ?? 0;
+        const outstanding = payable - paid;
+        if (amountPaise > outstanding) {
+          throw commerceConflict('Payment exceeds outstanding balance');
+        }
+        const receivedAt = input.receivedAt ? new Date(input.receivedAt) : new Date(now());
+        if (Number.isNaN(receivedAt.getTime()) || receivedAt.getTime() > now() + 60_000) {
+          throw commerceConflict('receivedAt must be a valid past or current timestamp');
+        }
+        const at = new Date(now());
+        const entry = {
+          id: newId(),
+          amountPaise,
+          method: input.method,
+          reference: input.reference ? String(input.reference).trim().slice(0, 120) : undefined,
+          receivedAt,
+          recordedAt: at,
+          recordedBy: actor.auditId,
+          note: input.note ? String(input.note).trim().slice(0, 500) : undefined,
+          requestKey,
+          source: 'manual_external',
+        };
+        order.paymentLedger = [...(order.paymentLedger ?? []), entry].slice(-40);
+        order.amountPaidPaise = paid + amountPaise;
+        if (order.amountPaidPaise === payable) {
+          order.paymentState = 'paid';
+          eventAudit(order, 'manual-payment-paid', actor.auditId, at, entry.id);
+        } else {
+          eventAudit(order, 'manual-payment-recorded', actor.auditId, at, entry.id);
+        }
         await order.save({ session });
         return orderDetail(order, { admin: true });
       });

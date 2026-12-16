@@ -420,4 +420,111 @@ describe('Pay-later commercial orders using an isolated replica set', () => {
     await place(snapshot).expect(409);
     expect(await balance(item)).toEqual({ availableStock: 2, reservedStock: 0 });
   });
+
+  it('requires confirmed charges before manual payment and marks paid only when balance clears', async () => {
+    const pricePaise = 250000;
+    const item = await inventory(3, { pricePaise });
+    const order = await placed([{ ...item.line, quantity: 1 }]);
+    const path = '/' + order.id + '/manual-payments';
+    const chargesPath = '/' + order.id + '/charges';
+    const key = 'manual-pay-' + order.id.slice(0, 8);
+
+    await admin('post', path, {
+      amountPaise: 100,
+      method: 'cash',
+      requestKey: key,
+      confirm: true,
+    }).expect(409);
+
+    await admin('post', chargesPath, {
+      shippingPaise: 5000,
+      taxPaise: 0,
+      confirm: true,
+      note: 'Local courier',
+    }).expect(200);
+
+    const detail = await adminGet('/' + order.id).expect(200);
+    expect(detail.body.data.order.chargeConfirmation).toMatchObject({
+      status: 'confirmed',
+      shippingPaise: 5000,
+      payablePaise: pricePaise + 5000,
+      outstandingPaise: pricePaise + 5000,
+      chargesDetermined: true,
+    });
+
+    const payable = pricePaise + 5000;
+    const first = Math.floor(payable / 2);
+    const partial = await admin('post', path, {
+      amountPaise: first,
+      method: 'bank_transfer',
+      reference: 'NEFT-TEST-1',
+      requestKey: key,
+      confirm: true,
+      note: 'Customer paid half by NEFT',
+    }).expect(200);
+    expect(partial.body.data.order).toMatchObject({
+      paymentState: 'pending',
+      amountPaidPaise: first,
+      chargeConfirmation: { outstandingPaise: payable - first },
+    });
+    expect(partial.body.data.order.paymentLedger).toHaveLength(1);
+    expect(partial.body.data.order.paymentLedger[0]).toMatchObject({
+      method: 'bank_transfer',
+      source: 'manual_external',
+      amountPaise: first,
+    });
+
+    await admin('post', path, {
+      amountPaise: first + 1,
+      method: 'cash',
+      requestKey: key,
+      confirm: true,
+    }).expect(409);
+
+    const replay = await admin('post', path, {
+      amountPaise: first,
+      method: 'bank_transfer',
+      reference: 'NEFT-TEST-1',
+      requestKey: key,
+      confirm: true,
+    }).expect(200);
+    expect(replay.body.data.order.paymentLedger).toHaveLength(1);
+
+    await admin('post', path, {
+      amountPaise: payable - first + 1,
+      method: 'cash',
+      requestKey: key + '-over',
+      confirm: true,
+    }).expect(409);
+
+    const settled = await admin('post', path, {
+      amountPaise: payable - first,
+      method: 'external_upi',
+      reference: 'UPI-EXT-9',
+      requestKey: key + '-final',
+      confirm: true,
+    }).expect(200);
+    expect(settled.body.data.order).toMatchObject({
+      paymentState: 'paid',
+      amountPaidPaise: payable,
+      chargeConfirmation: { outstandingPaise: 0 },
+    });
+    expect(settled.body.data.order.paymentLedger).toHaveLength(2);
+
+    const denied = await send(
+      'post',
+      '/admin/orders' + path,
+      {
+        amountPaise: 100,
+        method: 'cash',
+        requestKey: 'customer-should-fail',
+        confirm: true,
+      },
+      { cookies: cookies.alice, origin: adminOrigin },
+    );
+    expect([401, 403]).toContain(denied.status);
+
+    const stats = await adminGet('/stats').expect(200);
+    expect(stats.body.data.stats.collectedRevenuePaise).toBeGreaterThanOrEqual(payable);
+  });
 });

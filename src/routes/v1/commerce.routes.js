@@ -26,6 +26,8 @@ import {
   adminNoteInput,
   adminOrderPaging,
   cancellationInput,
+  confirmChargesInput,
+  recordManualPaymentInput,
   checkoutInput,
   geocodePoint,
   geocodeSearch,
@@ -219,6 +221,22 @@ function mountAdmin(router, { authenticate, adminOrigin, ready, orders, payments
     trusted,
     validate({ params: { id: uuid }, body: adminNoteInput }),
     result('order', (req, { params, body }) => orders.addNote(params.id, actor(req), body.body)),
+  );
+  routes.post(
+    '/:id/charges',
+    trusted,
+    validate({ params: { id: uuid }, body: confirmChargesInput }),
+    result('order', (req, { params, body }) =>
+      orders.confirmCharges(params.id, actor(req), body),
+    ),
+  );
+  routes.post(
+    '/:id/manual-payments',
+    trusted,
+    validate({ params: { id: uuid }, body: recordManualPaymentInput }),
+    result('order', (req, { params, body }) =>
+      orders.recordManualPayment(params.id, actor(req), body),
+    ),
   );
   routes.post(
     '/:id/cancellation',

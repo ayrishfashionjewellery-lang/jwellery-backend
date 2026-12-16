@@ -43,13 +43,48 @@ const schema = new mongoose.Schema(
     shippingConfirmation: {
       type: String,
       enum: ['confirmed', 'pending_team'],
-      immutable: true,
+      // Mutable so the team can confirm charges before recording external payments.
     },
     taxConfirmation: {
       type: String,
       enum: ['confirmed', 'pending_team'],
-      immutable: true,
     },
+    /**
+     * Authoritative collection target after the team confirms shipping/tax.
+     * Order-time `totals` remain the immutable merchandise snapshot.
+     */
+    chargeConfirmation: embedded({
+      status: { type: String, enum: ['pending', 'confirmed'], required: true, default: 'pending' },
+      shippingPaise: { type: Number, min: 0, required: true, default: 0 },
+      taxPaise: { type: Number, min: 0, required: true, default: 0 },
+      payablePaise: { type: Number, min: 0, required: true },
+      note: { type: String, maxlength: 500 },
+      confirmedAt: Date,
+      confirmedBy: String,
+    }),
+    /**
+     * Immutable append-only ledger of administrator-declared external collections.
+     * Distinct from provider-verified online payments (Razorpay later).
+     */
+    paymentLedger: boundedArray(
+      embedded({
+        id: opaque,
+        amountPaise: { type: Number, min: 1, required: true },
+        method: {
+          type: String,
+          enum: ['cash', 'bank_transfer', 'external_upi', 'other'],
+          required: true,
+        },
+        reference: { type: String, maxlength: 120 },
+        receivedAt: { type: Date, required: true },
+        recordedAt: { type: Date, required: true },
+        recordedBy: opaque,
+        note: { type: String, maxlength: 500 },
+        requestKey: { type: String, required: true, maxlength: 128 },
+        source: { type: String, enum: ['manual_external'], required: true, default: 'manual_external' },
+      }),
+      40,
+    ),
     orderState: state(
       ['awaiting_payment', 'confirmed', 'cancelled', 'expired'],
       'awaiting_payment',
@@ -123,6 +158,13 @@ schema.index(
   {
     unique: true,
     partialFilterExpression: { paymentReference: { $type: 'string' } },
+  },
+);
+schema.index(
+  { publicId: 1, 'paymentLedger.requestKey': 1 },
+  {
+    unique: true,
+    partialFilterExpression: { 'paymentLedger.requestKey': { $type: 'string' } },
   },
 );
 export const CommerceOrder = mongoose.model('CommerceOrder', schema);

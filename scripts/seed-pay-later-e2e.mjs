@@ -68,7 +68,7 @@ try {
     saleEnabled: true,
     options: { finish: 'polished' },
   });
-  const stock = 3;
+  const stock = 8;
   await Inventory.create({ variantId: variant._id, availableStock: stock });
 
   const auth = createAuthService();

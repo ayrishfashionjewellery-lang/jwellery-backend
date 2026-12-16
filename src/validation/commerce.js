@@ -173,6 +173,21 @@ export const cancellationInput = z.strictObject({
 export const adminNoteInput = z.strictObject({
   body: text(2000),
 });
+export const confirmChargesInput = z.strictObject({
+  shippingPaise: z.number().int().min(0).max(50_000_000),
+  taxPaise: z.number().int().min(0).max(50_000_000),
+  note: z.string().trim().max(500).optional(),
+  confirm: z.literal(true),
+});
+export const recordManualPaymentInput = z.strictObject({
+  amountPaise: z.number().int().min(1).max(50_000_000),
+  method: z.enum(['cash', 'bank_transfer', 'external_upi', 'other']),
+  reference: z.string().trim().max(120).optional(),
+  receivedAt: z.string().datetime().optional(),
+  note: z.string().trim().max(500).optional(),
+  requestKey: idempotencyKey,
+  confirm: z.literal(true),
+});
 export const empty = z.strictObject({}).optional();
 export const orderPaging = paginationQuery.strict();
 export const adminOrderPaging = orderPaging.extend({
