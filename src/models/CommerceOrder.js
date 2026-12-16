@@ -100,6 +100,18 @@ const schema = new mongoose.Schema(
     reconciliationRequired: { type: Boolean, default: false },
     reconciliationReason: String,
     cancellationReason: { type: String, maxlength: 500 },
+    cancellationReasonCode: {
+      type: String,
+      enum: [
+        'product_unavailable',
+        'location_not_serviceable',
+        'customer_requested',
+        'incorrect_delivery_info',
+        'unable_to_contact',
+        'operational_issue',
+        'other',
+      ],
+    },
     cancelledBy: { type: String, enum: ['customer', 'admin'] },
     cancelledAt: Date,
     adminNotes: boundedArray(
@@ -133,6 +145,9 @@ const schema = new mongoose.Schema(
         actor: opaque,
         at: { type: Date, required: true },
         note: { type: String, maxlength: 500 },
+        previousStatus: { type: String, maxlength: 80 },
+        nextStatus: { type: String, maxlength: 80 },
+        customerMessage: { type: String, maxlength: 500 },
       }),
       32,
     ),

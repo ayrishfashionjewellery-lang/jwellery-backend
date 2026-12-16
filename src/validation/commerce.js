@@ -167,9 +167,36 @@ export const shipmentInput = z.discriminatedUnion('action', [
   }),
   z.strictObject({ action: z.literal('deliver') }),
 ]);
+export const cancellationReasonCodes = z.enum([
+  'product_unavailable',
+  'location_not_serviceable',
+  'customer_requested',
+  'incorrect_delivery_info',
+  'unable_to_contact',
+  'operational_issue',
+  'other',
+]);
 export const cancellationInput = z.strictObject({
   reason: text(500),
 });
+/** Admin cancellation — structured reason code + customer-visible explanation. */
+export const adminCancellationInput = z
+  .strictObject({
+    reasonCode: cancellationReasonCodes,
+    customerVisibleReason: text(500),
+    reason: text(500).optional(),
+    internalNote: z.string().trim().max(2000).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.reasonCode === 'other' && value.customerVisibleReason.trim().length < 8) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Provide a clearer customer-visible explanation when selecting Other',
+        path: ['customerVisibleReason'],
+      });
+    }
+  });
+
 export const adminNoteInput = z.strictObject({
   body: text(2000),
 });
@@ -213,6 +240,9 @@ export const adminOrderPaging = orderPaging.extend({
     .enum(['true', 'false'])
     .transform((value) => value === 'true')
     .optional(),
+  placedFrom: z.string().datetime().optional(),
+  placedTo: z.string().datetime().optional(),
+  sortDir: z.enum(['asc', 'desc']).optional(),
 });
 export const requestInput = ({ params = {}, body = empty, query = z.strictObject({}) } = {}) =>
   z.object({
