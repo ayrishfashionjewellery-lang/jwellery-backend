@@ -518,6 +518,11 @@ export function createOrders({
         fulfilmentState: mapCounts(totals?.byFulfilmentState),
         payLaterPaymentPending: totals?.payLaterPending?.[0]?.count ?? 0,
         confirmedUnfulfilled: totals?.confirmedUnfulfilled?.[0]?.count ?? 0,
+        // Server-reported flags so the admin notice never contradicts the live configuration.
+        capabilities: {
+          payLaterOrders: Boolean(payLater()),
+          onlinePayments: config?.commerce?.onlinePaymentsEnabled === true,
+        },
       };
     },
 

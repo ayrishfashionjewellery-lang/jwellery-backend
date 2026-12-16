@@ -308,6 +308,10 @@ describe('Pay-later commercial orders using an isolated replica set', () => {
 
     const stats = await adminGet('/stats').expect(200);
     expect(stats.body.data.stats.payLaterPaymentPending).toBeGreaterThanOrEqual(2);
+    expect(stats.body.data.stats.capabilities).toEqual({
+      payLaterOrders: true,
+      onlinePayments: false,
+    });
     await admin('post', '/' + order.id + '/notes', { body: 'Call customer to confirm delivery' })
       .expect(200)
       .expect(({ body }) => expect(body.data.order.adminNotes).toHaveLength(1));
