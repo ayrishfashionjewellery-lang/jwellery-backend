@@ -390,11 +390,14 @@ export function buildCommerceRoutes({
     '/orders/:id/cancellation',
     session,
     trusted,
-    validate({ params: { id: uuid }, body: cancellationInput }),
+    validate({
+      params: { id: uuid },
+      body: z.union([cancellationInput, z.strictObject({})]).optional(),
+    }),
     requireCatalogueDatabase,
     ready,
     result('order', async (req, { params, body }) =>
-      orders.cancel(params.id, customerActor(req), { reason: body.reason }),
+      orders.cancel(params.id, customerActor(req), { reason: body?.reason }),
     ),
   );
   router.post(
