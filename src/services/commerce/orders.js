@@ -15,6 +15,7 @@ import { pagedRows } from '../catalogue/shared.js';
 import { catalogueControlCollection } from '../catalogue/writeStorage.js';
 import { commerceLineDetails } from './lineDetails.js';
 import { allocateOrderNumber } from './orderNumbers.js';
+import { buildOrderTracking, publicOrderActivity } from './orderTracking.js';
 import { payLaterPolicy } from './payLater.js';
 import { reserveInventory, settleReservation } from './reservations.js';
 import { activeSandboxPolicy } from './sandbox.js';
@@ -38,9 +39,12 @@ export const guestDigestFrom = (secret) =>
   TOKEN_PATTERN.test(secret ?? '') ? digestSecret(secret) : undefined;
 const newId = () => randomUUID();
 
-export function eventAudit(order, event, actor, at, note) {
+export function eventAudit(order, event, actor, at, note, meta = {}) {
   const entry = { event, actor, at };
   if (note) entry.note = note;
+  if (meta.previousStatus) entry.previousStatus = meta.previousStatus;
+  if (meta.nextStatus) entry.nextStatus = meta.nextStatus;
+  if (meta.customerMessage) entry.customerMessage = meta.customerMessage;
   order.audit = [...order.audit.slice(-31), entry];
 }
 
@@ -148,6 +152,7 @@ function paymentLedgerDto(entries = []) {
 
 export function orderDetail(order, { guest = false, admin = false } = {}) {
   const charges = chargeConfirmationDto(order);
+  const tracking = buildOrderTracking(order);
   const data = {
     ...summary(order),
     lines: order.lines.map(withoutRef),
@@ -155,9 +160,13 @@ export function orderDetail(order, { guest = false, admin = false } = {}) {
     shippingConfirmation: order.shippingConfirmation ?? null,
     taxConfirmation: order.taxConfirmation ?? null,
     chargeConfirmation: charges,
+    tracking,
+    activity: publicOrderActivity(order),
     cancellationReason: order.cancellationReason ?? null,
+    cancellationReasonCode: order.cancellationReasonCode ?? null,
     cancelledBy: order.cancelledBy ?? null,
     cancelledAt: order.cancelledAt ?? null,
+    canCancel: admin ? canAdminCancel(order) : canCustomerCancel(order),
   };
   if (!guest) {
     data.contact = order.contact;
@@ -172,8 +181,23 @@ export function orderDetail(order, { guest = false, admin = false } = {}) {
     data.audit = order.audit;
     data.adminNotes = order.adminNotes ?? [];
     data.paymentLedger = paymentLedgerDto(order.paymentLedger ?? []);
+    data.canFulfil = canFulfil(order);
   }
   return data;
+}
+
+function listPreview(order) {
+  const lines = Array.isArray(order.lines) ? order.lines : [];
+  const first = lines[0];
+  const image = first?.image;
+  return {
+    pieceCount: lines.reduce((sum, line) => sum + (line.quantity || 0), 0),
+    previewImage:
+      image && typeof image.url === 'string'
+        ? { url: image.url, alt: image.alt ?? null, role: image.role ?? null }
+        : null,
+    previewProductName: first?.productName ?? null,
+  };
 }
 
 export async function findOrder(id, actor, { admin = false, session } = {}) {
@@ -492,6 +516,11 @@ export function createOrders({
         if (query.reservationState) match['reservation.state'] = query.reservationState;
         if (query.id) match.publicId = query.id;
         if (query.orderNumber) match.orderNumber = query.orderNumber;
+        if (query.placedFrom || query.placedTo) {
+          match.placedAt = {};
+          if (query.placedFrom) match.placedAt.$gte = new Date(query.placedFrom);
+          if (query.placedTo) match.placedAt.$lte = new Date(query.placedTo);
+        }
         if (query.q) {
           const term = query.q.trim();
           match.$or = [
@@ -499,12 +528,14 @@ export function createOrders({
             { publicId: term },
             { 'contact.email': term.toLowerCase() },
             { 'contact.mobile': term },
+            { 'contact.fullName': { $regex: term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } },
           ];
         }
       }
+      const sortDir = query.sortDir === 'asc' ? 1 : -1;
       const { rows, meta } = await pagedRows(
         CommerceOrder,
-        [{ $match: match }, { $sort: { placedAt: -1, publicId: 1 } }, { $project: listFields }],
+        [{ $match: match }, { $sort: { placedAt: sortDir, publicId: 1 } }, { $project: listFields }],
         null,
         query,
       );
@@ -513,15 +544,13 @@ export function createOrders({
         data: {
           items: rows.map((order) => ({
             ...summary(order),
+            ...listPreview(order),
             ...(admin
               ? {
                   reconciliationRequired: order.reconciliationRequired,
                   reservationState: order.reservation?.state,
                   customerName: order.contact?.fullName ?? null,
                   deliveryCity: order.deliveryAddress?.city ?? null,
-                  pieceCount: Array.isArray(order.lines)
-                    ? order.lines.reduce((sum, line) => sum + (line.quantity || 0), 0)
-                    : null,
                 }
               : {}),
           })),
@@ -626,7 +655,11 @@ export function createOrders({
       return { examined: stale.length, expired, failed };
     },
 
-    async cancel(id, actor, { admin = false, reason } = {}) {
+    async cancel(
+      id,
+      actor,
+      { admin = false, reason, reasonCode, customerVisibleReason, internalNote } = {},
+    ) {
       const sandboxRules = activeSandboxPolicy(policy);
       const payLaterRules = payLater();
       if (!sandboxRules && !payLaterRules) {
@@ -636,6 +669,7 @@ export function createOrders({
         const order = await findOrder(id, actor, { admin, session });
         if (order.orderState !== 'cancelled') {
           const at = new Date(now());
+          const previousStatus = `order:${order.orderState}|fulfilment:${order.fulfilmentState}`;
           if (order.sandbox) {
             if (
               !['awaiting_payment', 'expired'].includes(order.orderState) ||
@@ -646,21 +680,47 @@ export function createOrders({
               throw commerceConflict('Order cannot be cancelled in its current state');
             await settleReservation(order, 'release', at, session);
             order.orderState = 'cancelled';
-            if (reason) order.cancellationReason = String(reason).trim().slice(0, 500);
+            const visible =
+              (customerVisibleReason || reason || '').trim().slice(0, 500) || undefined;
+            if (visible) order.cancellationReason = visible;
+            if (reasonCode) order.cancellationReasonCode = reasonCode;
             order.cancelledBy = admin ? 'admin' : 'customer';
             order.cancelledAt = at;
-            eventAudit(order, 'cancelled', actor.auditId, at, order.cancellationReason);
+            eventAudit(order, 'cancelled', actor.auditId, at, order.cancellationReason, {
+              previousStatus,
+              nextStatus: 'order:cancelled',
+              customerMessage: order.cancellationReason,
+            });
           } else {
             const allowed = admin ? canAdminCancel(order) : canCustomerCancel(order);
             if (!allowed) throw commerceConflict('Order cannot be cancelled in its current state');
-            if (!reason || !String(reason).trim())
-              throw commerceConflict('A cancellation reason is required');
+            const visible = (customerVisibleReason || reason || '').trim();
+            if (!visible) throw commerceConflict('A cancellation reason is required');
+            const code = reasonCode || (admin ? 'other' : undefined);
+            if (admin && code === 'other' && visible.length < 8) {
+              throw commerceConflict('A clearer cancellation reason is required');
+            }
             await settleReservation(order, 'restore', at, session);
             order.orderState = 'cancelled';
-            order.cancellationReason = String(reason).trim().slice(0, 500);
+            order.cancellationReason = visible.slice(0, 500);
+            if (code) order.cancellationReasonCode = code;
             order.cancelledBy = admin ? 'admin' : 'customer';
             order.cancelledAt = at;
-            eventAudit(order, 'cancelled', actor.auditId, at, order.cancellationReason);
+            if (admin && internalNote && String(internalNote).trim()) {
+              order.adminNotes = [
+                ...(order.adminNotes ?? []).slice(-39),
+                {
+                  body: String(internalNote).trim().slice(0, 2000),
+                  actor: actor.auditId,
+                  at,
+                },
+              ];
+            }
+            eventAudit(order, 'cancelled', actor.auditId, at, order.cancellationReason, {
+              previousStatus,
+              nextStatus: 'order:cancelled',
+              customerMessage: order.cancellationReason,
+            });
           }
           await order.save({ session });
         }
@@ -861,6 +921,7 @@ export function createOrders({
         if (order.fulfilmentState !== prior && order.fulfilmentState !== priorAlt)
           throw commerceConflict('Invalid fulfilment transition');
         const at = new Date(now());
+        const previousStatus = `fulfilment:${order.fulfilmentState}`;
         if (input.action === 'prepare') order.shipment = { preparedAt: at };
         if (input.action === 'pack') {
           order.shipment = order.shipment ?? {};
@@ -874,7 +935,17 @@ export function createOrders({
           });
         if (input.action === 'deliver') order.shipment.deliveredAt = at;
         order.fulfilmentState = next;
-        eventAudit(order, 'fulfilment-' + next, actor.auditId, at);
+        const customerMessages = {
+          processing: "We're preparing your order with care.",
+          packed: 'Your pieces are packed and ready for dispatch.',
+          shipped: 'Your order is on its way.',
+          delivered: 'Your order has been delivered.',
+        };
+        eventAudit(order, 'fulfilment-' + next, actor.auditId, at, undefined, {
+          previousStatus,
+          nextStatus: `fulfilment:${next}`,
+          customerMessage: customerMessages[next],
+        });
         await order.save({ session });
         return orderDetail(order, { admin: true });
       });

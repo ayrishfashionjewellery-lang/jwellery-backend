@@ -25,6 +25,7 @@ import {
   addressPatch,
   adminNoteInput,
   adminOrderPaging,
+  adminCancellationInput,
   cancellationInput,
   confirmChargesInput,
   recordManualPaymentInput,
@@ -243,10 +244,16 @@ function mountAdmin(router, { authenticate, adminOrigin, ready, orders, payments
     trusted,
     validate({
       params: { id: uuid },
-      body: z.union([cancellationInput, z.strictObject({})]).optional(),
+      body: z.union([adminCancellationInput, cancellationInput, z.strictObject({})]).optional(),
     }),
     result('order', (req, { params, body }) =>
-      orders.cancel(params.id, actor(req), { admin: true, reason: body?.reason }),
+      orders.cancel(params.id, actor(req), {
+        admin: true,
+        reason: body?.customerVisibleReason || body?.reason,
+        reasonCode: body?.reasonCode,
+        customerVisibleReason: body?.customerVisibleReason || body?.reason,
+        internalNote: body?.internalNote,
+      }),
     ),
   );
   routes.post(
