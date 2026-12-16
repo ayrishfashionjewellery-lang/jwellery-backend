@@ -211,7 +211,10 @@ export const variantCreate = z.strictObject({
   images: media.optional(),
 });
 export const variantPatch = patch(
-  variantCreate.omit({ id: true }).extend({ saleEnabled: z.boolean() }),
+  variantCreate.omit({ id: true }).extend({
+    saleEnabled: z.boolean(),
+    stockPolicy: z.enum(['tracked', 'confirm_on_order']),
+  }),
 );
 
 export const stockAdjustment = z.strictObject({

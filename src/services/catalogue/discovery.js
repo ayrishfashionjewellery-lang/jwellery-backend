@@ -26,9 +26,10 @@ const lookup = (Model, localField, foreignField, as, pipeline) => ({
 const publicTaxonomy = { _id: 1, slug: 1, name: 1, parentId: 1, searchName: 1 };
 const sortedTaxonomy = { sortOrder: 1, slug: 1 };
 
-const variantAvailability = {
+const trackedInStock = {
   $and: [
     { $eq: ['$$variant.saleEnabled', true] },
+    { $ne: [{ $ifNull: ['$$variant.stockPolicy', 'tracked'] }, 'confirm_on_order'] },
     {
       $let: {
         vars: { stockOffset: { $indexOfArray: ['$stock.variantId', '$$variant._id'] } },
@@ -43,6 +44,16 @@ const variantAvailability = {
     },
   ],
 };
+
+/** Sale-enabled variants sold without pre-allocated inventory; ops confirm after order. */
+const confirmOnOrderOffer = {
+  $and: [
+    { $eq: ['$$variant.saleEnabled', true] },
+    { $eq: [{ $ifNull: ['$$variant.stockPolicy', 'tracked'] }, 'confirm_on_order'] },
+  ],
+};
+
+const variantAvailability = { $or: [trackedInStock, confirmOnOrderOffer] };
 
 /** Priced variants that are not sale-enabled. Simulated stock only; real Inventory is untouched. */
 const demonstrationOffer = {
@@ -117,6 +128,7 @@ function variantStages(detail, demonstrationAvailability = false) {
               available: demonstrationAvailability
                 ? { $or: [variantAvailability, demonstrationOffer] }
                 : variantAvailability,
+              confirmOnOrder: confirmOnOrderOffer,
               ...(demonstrationAvailability ? { demonstration: demonstrationOffer } : {}),
             },
           },
@@ -416,6 +428,8 @@ const listingProjection = {
   priceToPaise: 1,
   anyAvailable: 1,
   anyDemonstration: 1,
+  anyConfirmOnOrder: 1,
+  anyTrackedAvailable: 1,
   variantCount: 1,
   images: {
     $map: {
@@ -484,6 +498,29 @@ export function cataloguePipeline(
                     },
                   },
                 },
+                anyConfirmOnOrder: {
+                  $anyElementTrue: {
+                    $map: {
+                      input: '$' + matchingField,
+                      as: 'variant',
+                      in: { $eq: ['$$variant.confirmOnOrder', true] },
+                    },
+                  },
+                },
+                anyTrackedAvailable: {
+                  $anyElementTrue: {
+                    $map: {
+                      input: '$' + matchingField,
+                      as: 'variant',
+                      in: {
+                        $and: [
+                          { $eq: ['$$variant.available', true] },
+                          { $ne: ['$$variant.confirmOnOrder', true] },
+                        ],
+                      },
+                    },
+                  },
+                },
                 variantCount: { $size: '$variants' },
               },
             },
@@ -514,9 +551,14 @@ function productCard(row, origins, { demonstrationAvailability = false } = {}) {
     priceFromPaise: row.priceFromPaise,
     priceToPaise: row.priceToPaise,
     currency: 'INR',
-    availability: row.anyAvailable ? 'in-stock' : 'out-of-stock',
+    availability: !row.anyAvailable
+      ? 'out-of-stock'
+      : row.anyTrackedAvailable
+        ? 'in-stock'
+        : 'confirm-on-order',
     variantCount: row.variantCount,
     ...(demonstrationAvailability && row.anyDemonstration ? { fulfilment: 'demonstration' } : {}),
+    ...(row.anyConfirmOnOrder ? { fulfilment: 'confirm_on_order' } : {}),
   };
 }
 
@@ -567,6 +609,10 @@ export async function getProductBySlug(slug, origins, options = {}) {
       priceFromPaise: Math.min(...prices),
       priceToPaise: Math.max(...prices),
       anyAvailable: row.variants.some(({ available }) => available),
+      anyConfirmOnOrder: row.variants.some(({ confirmOnOrder }) => confirmOnOrder),
+      anyTrackedAvailable: row.variants.some(
+        ({ available, confirmOnOrder }) => available && !confirmOnOrder,
+      ),
       variantCount: prices.length,
     },
     origins,
@@ -578,14 +624,22 @@ export async function getProductBySlug(slug, origins, options = {}) {
     options: variant.options,
     pricePaise: variant.pricePaise,
     currency: variant.currency,
-    availability: variant.available ? 'in-stock' : 'out-of-stock',
+    availability: variant.available
+      ? variant.confirmOnOrder
+        ? 'confirm-on-order'
+        : 'in-stock'
+      : 'out-of-stock',
     ...(variant.demonstration ? { fulfilment: 'demonstration' } : {}),
+    ...(variant.confirmOnOrder ? { fulfilment: 'confirm_on_order' } : {}),
     images: imageReferences(variant.images, origins),
   }));
   return {
     ...card,
     ...(variants.some((variant) => variant.fulfilment === 'demonstration')
       ? { fulfilment: 'demonstration' }
+      : {}),
+    ...(variants.some((variant) => variant.fulfilment === 'confirm_on_order')
+      ? { fulfilment: 'confirm_on_order' }
       : {}),
     description: row.description,
     tags: row.tags,

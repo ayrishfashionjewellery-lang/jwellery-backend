@@ -50,4 +50,6 @@ export const snapshot = embedded({
   image: embedded({ url: String, alt: String, role: String }),
   unitPricePaise: money(),
   lineSubtotalPaise: money(),
+  /** True when the line was sold under stockPolicy confirm_on_order (no inventory debit). */
+  confirmOnOrder: { type: Boolean },
 });

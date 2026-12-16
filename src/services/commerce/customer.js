@@ -109,7 +109,17 @@ async function wishlistProducts(
                       {
                         $and: [
                           { $eq: ['$saleEnabled', true] },
-                          { $gt: [{ $ifNull: [{ $first: '$inventory.availableStock' }, 0] }, 0] },
+                          {
+                            $or: [
+                              { $eq: [{ $ifNull: ['$stockPolicy', 'tracked'] }, 'confirm_on_order'] },
+                              {
+                                $gt: [
+                                  { $ifNull: [{ $first: '$inventory.availableStock' }, 0] },
+                                  0,
+                                ],
+                              },
+                            ],
+                          },
                         ],
                       },
                       {
@@ -125,7 +135,14 @@ async function wishlistProducts(
                 : {
                     $and: [
                       { $eq: ['$saleEnabled', true] },
-                      { $gt: [{ $ifNull: [{ $first: '$inventory.availableStock' }, 0] }, 0] },
+                      {
+                        $or: [
+                          { $eq: [{ $ifNull: ['$stockPolicy', 'tracked'] }, 'confirm_on_order'] },
+                          {
+                            $gt: [{ $ifNull: [{ $first: '$inventory.availableStock' }, 0] }, 0],
+                          },
+                        ],
+                      },
                     ],
                   },
             },
